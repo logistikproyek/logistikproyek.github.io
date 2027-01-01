@@ -6,6 +6,7 @@ import { rakit, susun, temuan, syarat, susunBerkas, stok, norma, hitung, hari, p
 import { bukuExcel } from "./excel.js";
 import { masa } from "./langganan.js";
 import { kelola } from "./kelola.js";
+import { DAFTAR, jalankan, jawabMcp } from "./asisten.js";
 
 const env = (k) => Deno.env.get(k);
 const sql = postgres(env("SUPABASE_DB_URL"), { prepare: false, max: 3, idle_timeout: 20 });
@@ -302,6 +303,17 @@ const AKSI = {
     await tulis(sql, p.usaha, "log", acak(8), { uid: p.id, petugas: p.nama, at: Date.now(), proyek: "", teks: `Akun ${n}: ${b.peran}${b.aktif === false ? ", dimatikan" : ""}${b.excel === true || b.peran === "pemilik" ? ", boleh unduh Excel" : ""}${b.pin ? ", PIN diatur" : ""}` });
     return { ok: true };
   },
+  async asisten(b, p) { if (p.peran !== "pemilik") throw new Tolak("Khusus pemilik.", 403); return { asisten: await sql`select id,nama,oleh,dibuat,terakhir from asisten where usaha=${p.usaha} and not mati order by dibuat` }; },
+  async asisten_baru(b, p) {
+    if (p.peran !== "pemilik") throw new Tolak("Khusus pemilik.", 403); const n = cekNama(b.nama); if ((await sql`select 1 from asisten where usaha=${p.usaha} and not mati`).length >= 5) throw new Tolak("Paling banyak 5 sambungan. Putuskan yang tidak dipakai.");
+    const k = acak(24); await sql`insert into asisten(usaha,nama,kunci,oleh) values(${p.usaha},${n},${await sha(k)},${p.nama})`;
+    await tulis(sql, p.usaha, "log", acak(8), { uid: p.id, petugas: p.nama, at: Date.now(), proyek: "", teks: `Sambungan asisten AI ${n} dibuat, hanya bisa membaca` }); return { kunci: k };
+  },
+  async asisten_putus(b, p) {
+    if (p.peran !== "pemilik") throw new Tolak("Khusus pemilik.", 403); if (!/^[0-9a-f-]{36}$/.test(b.id || "")) throw new Tolak("Sambungan tidak ditemukan.");
+    const [x] = await sql`update asisten set mati=true where id=${b.id} and usaha=${p.usaha} and not mati returning nama`; if (!x) throw new Tolak("Sambungan tidak ditemukan.");
+    await tulis(sql, p.usaha, "log", acak(8), { uid: p.id, petugas: p.nama, at: Date.now(), proyek: "", teks: `Sambungan asisten AI ${x.nama} diputus` }); return { ok: true };
+  },
   async kunci_push() { return { kunci: (await vapid()).publicKey }; },
   async langgan(b, p) {
     const s = b.langganan || {}; let h = ""; try { const a = new URL(s.endpoint); h = a.protocol === "https:" ? a.hostname : ""; } catch { /* alamat rusak */ }
@@ -309,9 +321,25 @@ const AKSI = {
     await sql`insert into langganan values(${s.endpoint},${p.id},${sql.json({ p256dh: s.keys.p256dh, auth: s.keys.auth })}) on conflict(endpoint) do update set pengguna=excluded.pengguna,kunci=excluded.kunci`; return { ok: true };
   },
 };
+// Alamat asisten AI: .../mcp/<kunci>, atau .../mcp dengan kunci di kepala Authorization.
+async function asisten(req, kunci) {
+  const jn = (b, s = 200) => new Response(b === null ? null : JSON.stringify(b), { status: s, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+  kunci ||= /^Bearer ([0-9a-f]{48})$/i.exec(req.headers.get("authorization") || "")?.[1];
+  const [s] = kunci ? await sql`select a.id,a.nama,a.usaha,u.berakhir,u.dihentikan,u.unduh_sampai from asisten a join usaha u on u.id=a.usaha where a.kunci=${await sha(kunci)} and not a.mati` : [];
+  if (!s) return jn({ salah: "Sambungan ini tidak berlaku." }, 401); if (req.method !== "POST") return jn({ salah: "Gunakan POST." }, 405);
+  const t = await req.text(); if (t.length > 100000) return jn({ salah: "Terlalu besar." }, 413); let m; try { m = JSON.parse(t); } catch { return jn({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Permintaan rusak." } }, 400); }
+  const r = await jawabMcp(m, async (n, a) => {
+    if (!masa(s, hari(Date.now())).aktif) return "Masa langganan perusahaan ini sudah berakhir, jadi datanya tidak bisa dibaca.";
+    const x = jalankan(n, a, await muat(sql, s.usaha)); await sql`update asisten set terakhir=now() where id=${s.id}`;
+    await tulis(sql, s.usaha, "log", acak(8), { uid: "", petugas: s.nama, at: Date.now(), proyek: "", teks: `Asisten AI membaca ${DAFTAR.find((d) => d.name === n).title.toLowerCase()}` }); return x;
+  });
+  return r ? jn(r) : jn(null, 202);
+}
 const KELOLA = kelola({ sql, sha, acak, sandi, sama, cekNama, Tolak, tulis, tarif });
 Deno.serve({ port: Number(env("PORT_UJI")) || 8000 }, async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: kepala });
+  const mcp = /\/mcp(?:\/([0-9a-f]{48}))?\/?$/.exec(new URL(req.url).pathname);
+  if (mcp) { try { return await asisten(req, mcp[1]); } catch (e) { console.error(e); return jawab({ salah: "Server sedang bermasalah. Coba lagi." }, 500); } }
   if (req.method !== "POST") return jawab({ nama: "Logistik digital" });
   try {
     const t = await req.text(); if (t.length > 2200000) throw new Tolak("Kiriman terlalu besar.", 413);
