@@ -179,7 +179,7 @@ async function vapid() {
 async function kirimKabar(k, kecuali) {
   const L = k.ke === "setuju" ? await sql`select l.* from langganan l join pengguna p on p.id=l.pengguna where p.aktif and p.peran in('pemilik','penyetuju') and p.id<>${kecuali}` : await sql`select l.* from langganan l join pengguna p on p.id=l.pengguna where p.aktif and p.id=${k.ke} and p.id<>${kecuali}`;
   if (!L.length) return;
-  const v = await vapid(); webpush.setVapidDetails("https://rumahaspirasiarridhanpranoto-max.github.io/logistik-digital/", v.publicKey, v.privateKey);
+  const v = await vapid(); webpush.setVapidDetails("https://logistikproyek.github.io/", v.publicKey, v.privateKey);
   await Promise.all(L.map((l) => webpush.sendNotification({ endpoint: l.endpoint, keys: l.kunci }, JSON.stringify({ judul: k.judul, isi: k.isi }), { TTL: 86400, urgency: "high", timeout: 8000 }).catch(async (e) => { if ([404, 410].includes(e.statusCode)) await sql`delete from langganan where endpoint=${l.endpoint}`; else console.error("kabar", e.statusCode); })));
 }
 
