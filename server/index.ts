@@ -1,7 +1,7 @@
 // @ts-nocheck
 import postgres from "npm:postgres@3.4.5";
 import webpush from "npm:web-push@3.6.7";
-import { rakit, susun, temuan, syarat, susunBerkas, stok, norma, hitung, hari, plus, r1, nf, hr, u, meter, HAK } from "./mesin.js";
+import { rakit, susun, temuan, syarat, susunBerkas, stok, norma, hitung, hari, plus, r1, nf, hr, u, meter, HAK, jamSesi, teksSesi, kartuAlat } from "./mesin.js";
 
 const env = (k) => Deno.env.get(k);
 const sql = postgres(env("SUPABASE_DB_URL"), { prepare: false, max: 3, idle_timeout: 20 });
@@ -33,8 +33,8 @@ async function siapa(t) {
 
 /* ---- aturan isi tiap catatan: n angka, t teks, d tanggal, b ya/tidak ---- */
 const BENTUK = {
-  isi: { alat: "t", liter: "n", hm: "n", kupon: "t?", penuh: "b", operator: "t" },
-  lap: { alat: "t", tgl: "d", hm: "n", jam: "n", rusak: "b", ket: "t?", operator: "t" },
+  isi: { alat: "t", liter: "n", hm: "n", kupon: "t?", penuh: "b", operator: "t?", kartu: "t?", tanpaKartu: "t?" },
+  lap: { alat: "t", tgl: "d", hm: "n", jam: "n", rusak: "b", ket: "t?", operator: "t", sesi: "s" },
   masuk: { proyek: "t", ajuan: "t?", pemasok: "t", nodo: "t", surat: "n", liter: "n" },
   opname: { proyek: "t", liter: "n" },
   minta: { alat: "t", tgl: "d", jenis: "t", jam: "n", liter: "n", alasan: "t" },
@@ -42,21 +42,24 @@ const BENTUK = {
   ajuan: { proyek: "t", liter: "n", hari: "n", rencana: "t" },
   putusan: { status: "t", jam: "n", liter: "n", catatan: "t?" },
   batal: { alasan: "t" },
-  alat: { nama: "t", jenis: "t", proyek: "t", satuan: "t", kapasitas: "n", operator: "t?", lph: "n", std: "n", hmAwal: "n", saldoAwal: "n", aktif: "b" },
+  alat: { nama: "t", jenis: "t", proyek: "t", satuan: "t", kapasitas: "n", operator: "t?", lph: "n", std: "n", hmAwal: "n", saldoAwal: "n", aktif: "b", meter: "t?" },
+  operator: { nama: "t", proyek: "t", alat: "l", aktif: "b", ganti: "b" },
   setelan: { harga: "n", toleransi: "n", tolStok: "n", foto: "b" },
 };
 function saring(kol, x) {
   const o = {};
   for (const [k, j] of Object.entries(BENTUK[kol])) {
     const v = x?.[k];
-    if (j === "b") o[k] = v === true;
+    if (j === "l") o[k] = [...new Set((Array.isArray(v) ? v : []).map(String))].slice(0, 30);
+    else if (j === "s") o[k] = (Array.isArray(v) ? v : []).slice(0, 10).map((p) => [String(p?.[0] ?? "").slice(0, 5), String(p?.[1] ?? "").slice(0, 5)]);
+    else if (j === "b") o[k] = v === true;
     else if (j === "n") { const n = Number(v ?? 0); if (!Number.isFinite(n) || n < 0 || n > 1e7) throw new Tolak("Ada angka yang tidak wajar."); o[k] = Math.round(n * 100) / 100; }
     else if (j === "d") { if (!/^\d{4}-\d\d-\d\d$/.test(v || "")) throw new Tolak("Tanggal tidak dikenali."); o[k] = v; }
     else { const s = String(v ?? "").trim().slice(0, 600); if (!s && !j.endsWith("?")) throw new Tolak("Ada isian yang masih kosong."); o[k] = s; }
   }
   return o;
 }
-const KOL = ["setelan", "alat", "isi", "lap", "minta", "putusan", "masuk", "opname", "batal", "klar", "ajuan", "log"];
+const KOL = ["setelan", "alat", "isi", "lap", "minta", "putusan", "masuk", "opname", "batal", "klar", "ajuan", "log", "operator"];
 async function muat(q) {
   const raw = Object.fromEntries(KOL.map((k) => [k, {}]));
   for (const r of await q`select kol,id,isi from data where kol<>'log'`) raw[r.kol][r.id] = r.isi;
@@ -89,7 +92,7 @@ async function simpan(p, it) {
   await sql.begin(async (q) => {
     await q`select pg_advisory_xact_lock(7001)`;
     const [ada] = await q`select isi from data where kol=${kol} and id=${it.id}`;
-    if (ada && !["alat", "setelan"].includes(kol)) { if (ada.isi.uid === p.id) return; throw new Tolak("Catatan ini sudah ada."); }
+    if (ada && !["alat", "setelan", "operator"].includes(kol)) { if (ada.isi.uid === p.id) return; throw new Tolak("Catatan ini sudah ada."); }
     const raw = await muat(q), D = rakit(raw), t = hari(at);
     const cap = { uid: p.id, petugas: p.nama, at, ...(foto ? { foto } : {}), ...(luring && kini - at > 6e5 ? { terima: kini } : {}) };
     const alat = () => { const a = D.alat.find((a) => a.id === x.alat); if (!a || a.aktif === false) throw new Tolak("Alat tidak ditemukan atau tidak aktif."); return a; };
@@ -97,25 +100,33 @@ async function simpan(p, it) {
     const wajibFoto = () => { if (D.set.foto && !foto && !it.tanpaFoto) throw new Tolak("Foto wajib dilampirkan."); };
     let d;
     if (kol === "isi") {
-      const a = alat(); wajibFoto(); if (!x.liter) throw new Tolak("Isi jumlah liternya.");
+      const a = alat(); wajibFoto();
+      const { kartu, tanpaKartu, ...y } = x; let op = null, tk = "";
+      if (kartu) { op = Object.entries(raw.operator).map(([id, o]) => ({ ...o, id })).find((o) => o.kode === kartu && o.aktif !== false && o.alat.includes(a.id)); if (!op && !luring) throw new Tolak("Kartu ini tidak berlaku untuk alat tersebut."); if (!op) tk = "kartu tidak berlaku"; }
+      else if (kartuAlat(D, a.id).length) { if (!tanpaKartu) throw new Tolak("Pindai kartu operator, atau pilih alasan tanpa kartu."); tk = tanpaKartu; }
+      if (!op && !x.operator) throw new Tolak("Isi nama operatornya.");
+      if (a.meter === "rusak") y.hm = meter(D, a);
+      if (!x.liter) throw new Tolak("Isi jumlah liternya.");
       const h = hitung(a, D, t).at(-1), k = x.kupon ? h?.kupon.find((k) => k.id === x.kupon) : null, sk = stok(D, a.proyek).buku;
       const jatah = Math.max(0, Math.min(sk, x.kupon ? k?.sisa ?? 0 : !h || h.kunci ? 0 : h.sisa)), lewat = r1(Math.max(0, x.liter - jatah));
       if (!luring) {
         if (x.liter > sk) throw new Tolak(`Stok tangki menurut catatan tinggal ${nf(sk)} L.`);
         if (lewat) throw new Tolak(h?.kunci && !x.kupon ? `Jatah terkunci. Laporan ${hr(h.kunci)} belum masuk.` : `Melebihi sisa ${nf(jatah)} L. Ajukan lembur atau tambahan lebih dulu.`);
-        if (x.hm < meter(D, a)) throw new Tolak(`Meter tidak boleh mundur dari ${nf(meter(D, a))}.`);
+        if (y.hm < meter(D, a)) throw new Tolak(`Meter tidak boleh mundur dari ${nf(meter(D, a))}.`);
       }
       if (a.kapasitas && x.liter > a.kapasitas) throw new Tolak(`Kapasitas tangki alat ini hanya ${nf(a.kapasitas)} L.`);
-      d = { ...x, kupon: k ? x.kupon : "", proyek: a.proyek, tgl: t, ...(lewat ? { lewat } : {}) };
+      d = { ...y, operator: op ? op.nama : x.operator, ...(op ? { kartu: op.id } : {}), ...(tk ? { tanpaKartu: tk } : {}), kupon: k ? x.kupon : "", proyek: a.proyek, tgl: t, ...(lewat ? { lewat } : {}) };
     } else if (kol === "lap") {
       const a = alat(); wajibFoto();
       const L = D.lap.filter((l) => l.alat === a.id).sort((m, n) => (m.tgl < n.tgl ? -1 : 1)).at(-1), awal = L ? +L.hm : +a.hmAwal, min = L ? plus(L.tgl, 1) : a.mulai;
       if (x.tgl < min || x.tgl > t) throw new Tolak(L && x.tgl <= L.tgl ? `Laporan sampai ${hr(L.tgl)} sudah ada.` : "Tanggal laporan tidak sesuai.");
-      const jam = r1(x.rusak ? x.jam : x.hm - awal), n = Math.round((Date.parse(x.tgl) - Date.parse(min)) / 864e5) + 1;
+      const pakaiSesi = x.rusak && u(a) === "jam", js = pakaiSesi ? jamSesi(x.sesi) : null; if (js?.salah) throw new Tolak(js.salah);
+      const jam = r1(pakaiSesi ? js.jam : x.rusak ? x.jam : x.hm - awal), n = Math.round((Date.parse(x.tgl) - Date.parse(min)) / 864e5) + 1;
       if (jam < 0) throw new Tolak(`Meter lebih kecil dari angka awal ${nf(awal)}.`);
       if (u(a) === "jam" && jam > 24 * n) throw new Tolak("Jam kerja tidak masuk akal, periksa angka meternya.");
       if (jam < norma(a, x.tgl).std && !x.ket) throw new Tolak("Pilih alasan kenapa kurang dari standar.");
-      d = { ...x, jam, hm: x.rusak ? r1(awal + jam) : x.hm, proyek: a.proyek };
+      d = { ...x, jam, hm: x.rusak ? r1(awal + jam) : x.hm, sesi: pakaiSesi ? x.sesi : [], proyek: a.proyek };
+      kabar = { ke: "logistik", judul: "Salinan laporan kerja", isi: `${a.nama}, ${hr(x.tgl)}: ${nf(jam)} ${u(a)}${pakaiSesi && x.sesi.length ? " (" + teksSesi(x.sesi) + ")" : ""}. Dicatat ${p.nama}` };
     } else if (kol === "masuk") {
       proyek(); wajibFoto(); if (!x.liter) throw new Tolak("Isi liter yang diterima.");
       if (x.ajuan) { const j = D.ajuan.find((j) => j.id === x.ajuan); if (j?.putus?.status !== "setuju" || D.masuk.some((m) => m.ajuan === x.ajuan)) throw new Tolak("Pengajuan itu belum disetujui atau sudah diterima."); }
@@ -157,6 +168,11 @@ async function simpan(p, it) {
       let N = l ? l.norma : [n]; if (l) { const s = norma(l, t); if (s.lph !== lph || s.std !== std) N = [...N.filter((y) => y.mulai !== t), n]; }
       d = { ...z, norma: N, mulai: l?.mulai || t, hmAwal: l ? l.hmAwal : x.hmAwal, saldoAwal: l ? l.saldoAwal : x.saldoAwal, satuan: l ? l.satuan : x.satuan === "km" ? "km" : "jam", aktif: l ? x.aktif : true };
       await tulis(q, "log", acak(8), { ...cap, proyek: x.proyek, teks: `Data alat ${x.nama}: acuan ${lph}, standar ${std}, kapasitas ${x.kapasitas} L, ${d.aktif ? "aktif" : "tidak aktif"}` });
+    } else if (kol === "operator") {
+      proyek(); const l = raw.operator[it.id]; if (!x.alat.length || x.alat.some((i) => !raw.alat[i])) throw new Tolak("Pilih alat yang dipegang operator ini.");
+      const { ganti, ...z } = x, kode = l && !ganti ? l.kode : acak(16);
+      d = { ...z, aktif: l ? x.aktif : true, kode, sidik: await sha(kode) };
+      await tulis(q, "log", acak(8), { ...cap, proyek: x.proyek, teks: `Kartu operator ${x.nama}: ${x.alat.map((i) => raw.alat[i].nama).join(", ")}${d.aktif ? "" : ", dimatikan"}${ganti ? ", kartu lama diganti" : ""}` });
     } else if (kol === "setelan") {
       const pr = [...new Set((Array.isArray(it.isi?.proyek) ? it.isi.proyek : []).map((s) => String(s).trim().slice(0, 80)).filter(Boolean))].slice(0, 50);
       if (!pr.length) throw new Tolak("Tulis minimal satu proyek.");
@@ -177,7 +193,7 @@ async function vapid() {
   return k.vapid;
 }
 async function kirimKabar(k, kecuali) {
-  const L = k.ke === "setuju" ? await sql`select l.* from langganan l join pengguna p on p.id=l.pengguna where p.aktif and p.peran in('pemilik','penyetuju') and p.id<>${kecuali}` : await sql`select l.* from langganan l join pengguna p on p.id=l.pengguna where p.aktif and p.id=${k.ke} and p.id<>${kecuali}`;
+  const L = k.ke === "logistik" ? await sql`select l.* from langganan l join pengguna p on p.id=l.pengguna where p.aktif and p.peran in('logistik','lapangan') and p.id<>${kecuali}` : k.ke === "setuju" ? await sql`select l.* from langganan l join pengguna p on p.id=l.pengguna where p.aktif and p.peran in('pemilik','penyetuju') and p.id<>${kecuali}` : await sql`select l.* from langganan l join pengguna p on p.id=l.pengguna where p.aktif and p.id=${k.ke} and p.id<>${kecuali}`;
   if (!L.length) return;
   const v = await vapid(); webpush.setVapidDetails("https://logistikproyek.github.io/", v.publicKey, v.privateKey);
   await Promise.all(L.map((l) => webpush.sendNotification({ endpoint: l.endpoint, keys: l.kunci }, JSON.stringify({ judul: k.judul, isi: k.isi }), { TTL: 86400, urgency: "high", timeout: 8000 }).catch(async (e) => { if ([404, 410].includes(e.statusCode)) await sql`delete from langganan where endpoint=${l.endpoint}`; else console.error("kabar", e.statusCode); })));
@@ -207,9 +223,10 @@ const AKSI = {
   },
   async tarik(b, p) {
     const R = await sql`select kol,id,isi,urut from data where urut>${Number(b.sejak) || 0} order by urut limit 4000`;
-    return { saya: orang(p), data: R.map((r) => [r.kol, r.id, r.isi]), sejak: Number(R.at(-1)?.urut ?? b.sejak ?? 0), lagi: R.length === 4000 };
+    return { saya: orang(p), data: R.map((r) => { if (r.kol !== "operator") return [r.kol, r.id, r.isi]; const { kode: _, ...z } = r.isi; return [r.kol, r.id, z]; }), sejak: Number(R.at(-1)?.urut ?? b.sejak ?? 0), lagi: R.length === 4000 };
   },
   async simpan(b, p) { const k = await simpan(p, b); if (k) await kirimKabar(k, p.id).catch((e) => console.error(e)); return { ok: true }; },
+  async kartu(b, p) { if (p.peran !== "pemilik") throw new Tolak("Khusus pemilik.", 403); return { kartu: Object.fromEntries((await sql`select id,isi->>'kode' kode from data where kol='operator'`).map((r) => [r.id, r.kode])) }; },
   async keluar(b) { await sql`delete from sesi where token=${await sha(String(b.token))}`; return { ok: true }; },
   async ganti_pin(b, p) {
     if (!sama(await sandi(String(b.lama || ""), p.garam), p.pin)) { await sql`update pengguna set gagal=gagal+1,kunci_sampai=case when gagal+1>=5 then now()+interval '15 minutes' end where id=${p.id}`; if (p.gagal >= 4) await sql`delete from sesi where pengguna=${p.id}`; throw new Tolak("PIN lama salah."); }

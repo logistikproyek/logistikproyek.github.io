@@ -73,3 +73,13 @@ table.stack,.stack tbody{display:block}.stack tbody{display:grid;gap:12px}.stack
 .menu{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.menu .btn{background:var(--p);min-height:124px;border-radius:20px;flex-direction:column;align-items:flex-start;justify-content:space-between;padding:16px;text-align:left;font-size:17px;line-height:1.2;box-shadow:0 2px 10px #0000001c}.menu .ik{width:44px;height:44px;padding:10px;background:var(--st);color:var(--k);border-radius:13px}
 
 .luar header .w{min-height:330px}.luar header label,.luar #nav{display:none}.luar main{margin-top:-96px}.luar #tokoh{width:280px}.luar h1{font-size:58px}
+.pindai{min-height:76px;font-size:21px;border-radius:20px;width:100%}.pindai .ik{width:34px;height:34px}
+#vid{width:100%;aspect-ratio:1;object-fit:cover;border-radius:18px;background:#000;display:block}
+fieldset{border:0;margin:0;padding:0}legend{font-weight:600;padding:0}
+.ses{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px}#bm{display:grid;gap:10px}#bm[hidden],.ses [hidden],#bh[hidden]{display:none}
+body.cetak>*:not(#cetak){display:none!important}#cetak{background:#fff;color:#17150c;min-height:100vh;padding:16px;color-scheme:light}.tc{max-width:520px;margin:0 auto 18px}.tc button:first-child{background:#dcd4bb}
+.lbr{display:flex;flex-wrap:wrap;gap:6mm;justify-content:center}.kr{width:88mm;height:60mm;border:1px solid #999;border-radius:4mm;overflow:hidden;display:flex;flex-direction:column;break-inside:avoid;print-color-adjust:exact;-webkit-print-color-adjust:exact;background:#fff}
+.ka{background:#ffc60a;padding:2mm 4mm;display:flex;justify-content:space-between;gap:3mm;font-size:10pt;align-items:center}.ka b{font:700 15pt "Barlow Condensed",sans-serif;white-space:nowrap}.ka span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kb{flex:1;display:grid;grid-template-columns:35mm 1fr;gap:4mm;padding:3mm 4mm 1mm;min-height:0}.kb>div:first-child svg{width:35mm;height:35mm;display:block}.kb h3{font-size:17pt;overflow-wrap:anywhere}.kb p{font-size:10pt;line-height:1.25}.kb>div+div svg{width:34mm;margin-top:1mm}
+.kc{font-size:8pt;line-height:1.25;padding:0 4mm 2.5mm}
+@page{size:A4;margin:10mm}@media print{.tc{display:none}#cetak{padding:0}body{background:#fff}}
