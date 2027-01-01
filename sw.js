@@ -1,4 +1,4 @@
-const V='logistik-2',ISI=['./','index.html','gaya.css','app.js','mesin.js','jsqr.js','qr.js','manifest.webmanifest','ikon-192.png'];
+const V='logistik-3',ISI=['./','index.html','gaya.css','app.js','mesin.js','jsqr.js','qr.js','manifest.webmanifest','ikon-192.png'];
 addEventListener('install',e=>e.waitUntil(caches.open(V).then(c=>c.addAll(ISI)).then(()=>skipWaiting())));
 addEventListener('activate',e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!==V).map(x=>caches.delete(x)))).then(()=>clients.claim())));
 // Halaman: jaringan dulu, salinan di HP kalau sinyal hilang. Data server tidak pernah disalin di sini.

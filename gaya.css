@@ -83,3 +83,5 @@ body.cetak>*:not(#cetak){display:none!important}#cetak{background:#fff;color:#17
 .kb{flex:1;display:grid;grid-template-columns:35mm 1fr;gap:4mm;padding:3mm 4mm 1mm;min-height:0}.kb>div:first-child svg{width:35mm;height:35mm;display:block}.kb h3{font-size:17pt;overflow-wrap:anywhere}.kb p{font-size:10pt;line-height:1.25}.kb>div+div svg{width:34mm;margin-top:1mm}
 .kc{font-size:8pt;line-height:1.25;padding:0 4mm 2.5mm}
 @page{size:A4;margin:10mm}@media print{.tc{display:none}#cetak{padding:0}body{background:#fff}}
+.alt{margin:0;display:grid;grid-template-columns:130px 1fr;gap:14px;align-items:center;background:var(--st);color:#fff;border-radius:16px;padding:12px;overflow-wrap:anywhere}.alt img,.alt svg{width:130px;height:100px;object-fit:cover;border-radius:10px;background:#35311f}.alt svg{object-fit:contain}.alt strong{color:var(--k);font-size:19px}
+.kb p{font-size:9.5pt}.kb>div+div svg{width:27mm}

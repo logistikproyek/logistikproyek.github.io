@@ -54,7 +54,7 @@ const nf=(x,d=1)=>(+x||0).toLocaleString('id-ID',{maximumFractionDigits:d}),rp=x
 const hr=t=>new Date(t+'T12:00:00').toLocaleDateString('id-ID',{weekday:'short',day:'numeric',month:'short'}),wk=a=>new Date(a).toLocaleString('id-ID',{timeZone:'Asia/Jakarta',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
 const u=a=>a.satuan==='km'?'km':'jam';
 const rakit=raw=>{const ok=k=>Object.entries(raw[k]).filter(([i])=>!raw.batal[k+'.'+i]).map(([i,d])=>({...d,id:i}));
-  return{set:{harga:0,toleransi:10,tolStok:20,foto:true,proyek:[],...raw.setelan.umum},alat:Object.entries(raw.alat).map(([i,d])=>({...d,id:i})).sort((a,b)=>a.nama.localeCompare(b.nama)),isi:ok('isi'),lap:ok('lap'),minta:ok('minta').map(m=>({...m,putus:raw.putusan[m.id]})),masuk:ok('masuk'),opname:ok('opname'),klar:ok('klar').map(m=>({...m,putus:raw.putusan[m.id]})),ajuan:ok('ajuan').map(m=>({...m,putus:raw.putusan[m.id]})),operator:Object.entries(raw.operator||{}).map(([i,d])=>({...d,id:i})).sort((a,b)=>a.nama.localeCompare(b.nama))}};
+  return{set:{harga:0,toleransi:10,tolStok:20,foto:true,proyek:[],...raw.setelan.umum},alat:Object.entries(raw.alat).map(([i,d])=>({...d,id:i})).sort((a,b)=>a.nama.localeCompare(b.nama)),isi:ok('isi'),lap:ok('lap'),minta:ok('minta').map(m=>({...m,putus:raw.putusan[m.id]})),masuk:ok('masuk'),opname:ok('opname'),klar:ok('klar').map(m=>({...m,putus:raw.putusan[m.id]})),ajuan:ok('ajuan').map(m=>({...m,putus:raw.putusan[m.id]})),operator:Object.entries(raw.operator||{}).map(([i,d])=>{const pid=i+'-'+(d.versi||1);return{...d,id:i,pid,putus:raw.putusan[pid]}}).sort((a,b)=>a.nama.localeCompare(b.nama))}};
 const susun=(D,pr,t)=>D.alat.filter(a=>a.proyek===pr&&a.aktif!==false).map(a=>{const H=hitung(a,D,t);return{a,H,h:H.at(-1),uj:uji(a,D.isi)}}).filter(x=>x.h);
 /* Temuan: data yang tidak cocok. Setiap temuan punya kunci tetap, dan baru selesai setelah klarifikasinya disetujui. */
 const terakhir=(D,pr)=>D.ajuan.filter(x=>x.proyek===pr&&x.putus?.status==='setuju').sort((a,b)=>b.at-a.at)[0];
@@ -85,12 +85,14 @@ function susunBerkas(D,pr,A,t,jmlHari){const L=terakhir(D,pr),dr=L?L.tgl:'0',s=s
     klar:D.klar.filter(c=>c.proyek===pr&&c.putus?.status==='setuju'&&c.at>(L?.at||0)).slice(-40).map(c=>({judul:c.judul,penjelasan:c.penjelasan,petugas:c.petugas,oleh:c.putus.oleh}))}}
 const meter=(D,a)=>Math.max(+a.hmAwal||0,...D.lap.filter(x=>x.alat===a.id).map(x=>+x.hm),...D.isi.filter(x=>x.alat===a.id).map(x=>+x.hm));
 // Siapa boleh mencatat apa. Pengisi solar dan pelapor jam kerja sengaja dipisah.
-const HAK={logistik:['isi','masuk','opname','minta','klar','ajuan'],pengawas:['lap','minta','klar','opname','ajuan'],lapangan:['isi','lap','masuk','opname','minta','klar','ajuan'],penyetuju:['putusan','minta'],pemilik:['isi','lap','masuk','opname','minta','klar','ajuan','putusan','batal','alat','setelan','operator']};
+const HAK={logistik:['isi','masuk','opname','minta','klar','ajuan','operator'],pengawas:['lap','minta','klar','opname','ajuan'],lapangan:['isi','lap','masuk','opname','minta','klar','ajuan','operator'],penyetuju:['putusan','minta'],pemilik:['isi','lap','masuk','opname','minta','klar','ajuan','putusan','batal','alat','setelan','operator']};
 // Jam kerja dari catatan nyala dan mati, misalnya [['07:00','12:00'],['13:00','17:00']]. Lewat tengah malam dihitung ke hari mulai kerja.
 function jamSesi(S){const mn=t=>{const m=/^([01]\d|2[0-3]):([0-5]\d)$/.exec(t||'');return m?m[1]*60+ +m[2]:NaN};let j=0,akhir=-1,geser=0;
   for(const[a,b]of S){let x=mn(a)+geser,y=mn(b)+geser;if(isNaN(x)||isNaN(y))return{jam:0,salah:'Lengkapi jam nyala dan jam mati.'};if(x<akhir){x+=1440;y+=1440;geser=1440}if(y<=x){y+=1440;geser=1440}if(x<akhir)return{jam:0,salah:'Jam nyala bertabrakan dengan baris sebelumnya.'};j+=y-x;akhir=y}
   const awal=S.length?mn(S[0][0]):0;if(akhir-awal>1440)return{jam:0,salah:'Urutan jam nyala dan mati tidak masuk akal.'};return{jam:r1(j/60)}}
 const teksSesi=S=>(S||[]).map(([a,b])=>`${a.replace(':','.')}-${b.replace(':','.')}`).join(', ');
-const kartuAlat=(D,id)=>D.operator.filter(o=>o.aktif!==false&&o.alat.includes(id));
+const kartuSah=o=>o.aktif!==false&&o.putus?.status==='setuju';
+// Periksa bentuk NIK: 16 angka, kode provinsi, tanggal lahir (perempuan +40), dan bulan yang masuk akal.
+const nikWajar=n=>{const m=/^(\d\d)\d{4}(\d\d)(\d\d)\d{6}$/.exec(n||'');if(!m)return false;const[p,h,b]=[+m[1],+m[2],+m[3]];return p>=11&&p<=97&&(h>=1&&h<=31||h>=41&&h<=71)&&b>=1&&b<=12&&!/0000$/.test(n)};
 const PERAN={logistik:'Logistik, mengisi solar',pengawas:'Pengawas, melapor jam kerja',lapangan:'Lapangan, mengisi dan melapor',penyetuju:'Penyetuju',pemilik:'Pemilik'};
-export{pad,iso,hari,plus,r1,jml,norma,hitung,uji,stok,nf,rp,hr,wk,u,rakit,susun,terakhir,temuan,syarat,susunBerkas,meter,HAK,PERAN,jamSesi,teksSesi,kartuAlat};
+export{pad,iso,hari,plus,r1,jml,norma,hitung,uji,stok,nf,rp,hr,wk,u,rakit,susun,terakhir,temuan,syarat,susunBerkas,meter,HAK,PERAN,jamSesi,teksSesi,kartuSah,nikWajar};
