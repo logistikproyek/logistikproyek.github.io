@@ -1,4 +1,4 @@
-create table pengguna(id uuid primary key default gen_random_uuid(),nama text not null,peran text not null check(peran in('logistik','pengawas','lapangan','penyetuju','pemilik')),garam text not null,pin text not null,aktif boolean not null default true,gagal int not null default 0,kunci_sampai timestamptz,dibuat timestamptz not null default now());
+create table pengguna(id uuid primary key default gen_random_uuid(),nama text not null,peran text not null check(peran in('logistik','pengawas','lapangan','penyetuju','pemilik')),garam text not null,pin text not null,aktif boolean not null default true,excel boolean not null default false,gagal int not null default 0,kunci_sampai timestamptz,dibuat timestamptz not null default now());
 create unique index pengguna_nama on pengguna(lower(nama));
 create table sesi(token text primary key,pengguna uuid not null references pengguna on delete cascade,berakhir timestamptz not null);
 create index sesi_pengguna on sesi(pengguna);

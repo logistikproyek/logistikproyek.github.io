@@ -3,6 +3,8 @@ import postgres from "npm:postgres@3.4.5";
 import webpush from "npm:web-push@3.6.7";
 import { rakit, susun, temuan, syarat, susunBerkas, stok, norma, hitung, hari, plus, r1, nf, hr, u, meter, HAK, jamSesi, teksSesi, kartuSah, nikWajar } from "./mesin.js";
 
+import { bukuExcel } from "./excel.js";
+
 const env = (k) => Deno.env.get(k);
 const sql = postgres(env("SUPABASE_DB_URL"), { prepare: false, max: 3, idle_timeout: 20 });
 const kepala = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "content-type", "Access-Control-Allow-Methods": "POST, OPTIONS", "Cache-Control": "no-store" };
@@ -18,7 +20,8 @@ async function sandi(pin, garam) {
 const sama = (a, b) => { let d = a.length ^ b.length; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i); return d === 0; };
 const cekPin = (p) => { if (!/^\d{6}$/.test(p || "")) throw new Tolak("PIN harus 6 angka."); if (/^(\d)\1+$/.test(p) || "0123456789876543210".includes(p)) throw new Tolak("PIN terlalu mudah ditebak. Pilih angka lain."); return p; };
 const cekNama = (n) => { n = String(n || "").trim().replace(/\s+/g, " "); if (n.length < 2 || n.length > 40) throw new Tolak("Nama 2 sampai 40 huruf."); return n; };
-const orang = (p) => ({ id: p.id, nama: p.nama, peran: p.peran });
+const bolehExcel = (p) => p.peran === "pemilik" || p.excel === true;
+const orang = (p) => ({ id: p.id, nama: p.nama, peran: p.peran, excel: bolehExcel(p) });
 async function bukaSesi(p) {
   const t = acak(32);
   await sql`insert into sesi values(${await sha(t)},${p.id},now()+interval '30 days')`;
@@ -255,19 +258,19 @@ const AKSI = {
     const g = acak(16); await sql`update pengguna set garam=${g},pin=${await sandi(cekPin(b.baru), g)},gagal=0,kunci_sampai=null where id=${p.id}`;
     await sql`delete from sesi where pengguna=${p.id} and token<>${await sha(String(b.token))}`; return { ok: true };
   },
-  async orang(b, p) { if (p.peran !== "pemilik") throw new Tolak("Khusus pemilik.", 403); return { orang: (await sql`select id,nama,peran,aktif from pengguna order by aktif desc,nama`).map((x) => ({ ...x })) }; },
+  async orang(b, p) { if (p.peran !== "pemilik") throw new Tolak("Khusus pemilik.", 403); return { orang: (await sql`select id,nama,peran,aktif,excel from pengguna order by aktif desc,nama`).map((x) => ({ ...x })) }; },
   async orang_simpan(b, p) {
     if (p.peran !== "pemilik") throw new Tolak("Khusus pemilik.", 403);
     const n = cekNama(b.nama); if (!HAK[b.peran]) throw new Tolak("Pilih tugasnya.");
     if (b.id === p.id && (b.peran !== "pemilik" || b.aktif === false)) throw new Tolak("Tidak bisa mencabut hak akun sendiri.");
     try {
       if (b.id) {
-        const [x] = await sql`update pengguna set nama=${n},peran=${b.peran},aktif=${b.aktif !== false} where id=${b.id} returning id`; if (!x) throw new Tolak("Akun tidak ditemukan.");
+        const [x] = await sql`update pengguna set nama=${n},peran=${b.peran},aktif=${b.aktif !== false},excel=${b.excel === true} where id=${b.id} returning id`; if (!x) throw new Tolak("Akun tidak ditemukan.");
         if (b.pin) { const g = acak(16); await sql`update pengguna set garam=${g},pin=${await sandi(cekPin(b.pin), g)},gagal=0,kunci_sampai=null where id=${b.id}`; }
         if ((b.pin || b.aktif === false) && b.id !== p.id) await sql`delete from sesi where pengguna=${b.id}`;
-      } else { const g = acak(16); await sql`insert into pengguna(nama,peran,garam,pin) values(${n},${b.peran},${g},${await sandi(cekPin(b.pin), g)})`; }
+      } else { const g = acak(16); await sql`insert into pengguna(nama,peran,excel,garam,pin) values(${n},${b.peran},${b.excel === true},${g},${await sandi(cekPin(b.pin), g)})`; }
     } catch (e) { if (e.code === "23505") throw new Tolak("Nama itu sudah dipakai."); throw e; }
-    await tulis(sql, "log", acak(8), { uid: p.id, petugas: p.nama, at: Date.now(), proyek: "", teks: `Akun ${n}: ${b.peran}${b.aktif === false ? ", dimatikan" : ""}${b.pin ? ", PIN diatur" : ""}` });
+    await tulis(sql, "log", acak(8), { uid: p.id, petugas: p.nama, at: Date.now(), proyek: "", teks: `Akun ${n}: ${b.peran}${b.aktif === false ? ", dimatikan" : ""}${b.excel === true || b.peran === "pemilik" ? ", boleh unduh Excel" : ""}${b.pin ? ", PIN diatur" : ""}` });
     return { ok: true };
   },
   async kunci_push() { return { kunci: (await vapid()).publicKey }; },
@@ -290,6 +293,15 @@ Deno.serve({ port: Number(env("PORT_UJI")) || 8000 }, async (req) => {
       const r = await fetch(`${env("SUPABASE_URL")}/storage/v1/object/foto/${b.id}.jpg`, { headers: { Authorization: `Bearer ${env("SUPABASE_SERVICE_ROLE_KEY")}`, apikey: env("SUPABASE_SERVICE_ROLE_KEY") } });
       if (!r.ok) throw new Tolak("Foto tidak ditemukan.", 404);
       return new Response(r.body, { headers: { ...kepala, "Content-Type": "image/jpeg" } });
+    }
+    if (b.aksi === "excel") {
+      const p = await siapa(b.token); if (!bolehExcel(p)) throw new Tolak("Akun ini tidak punya akses Excel. Pakai laporan PDF.", 403);
+      const ok = (t) => /^\d{4}-\d\d-\d\d$/.test(t || "") && !isNaN(Date.parse(t)); if (!ok(b.dari) || !ok(b.sampai) || b.dari > b.sampai) throw new Tolak("Periksa tanggalnya.");
+      if (Date.parse(b.sampai) - Date.parse(b.dari) > 400 * 864e5) throw new Tolak("Paling lama 400 hari sekali unduh.");
+      const raw = await muat(sql); if (!rakit(raw).set.proyek.includes(b.proyek)) throw new Tolak("Proyek tidak ditemukan.");
+      const log = (await sql`select isi from data where kol='log'`).map((r) => r.isi), x = await bukuExcel(raw, log, b.proyek, b.dari, b.sampai < hari(Date.now()) ? b.sampai : hari(Date.now()), p.nama);
+      await tulis(sql, "log", acak(8), { uid: p.id, petugas: p.nama, at: Date.now(), proyek: b.proyek, teks: `Mengunduh Excel ${b.dari} sampai ${b.sampai}` });
+      return new Response(x, { headers: { ...kepala, "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" } });
     }
     if (!Object.hasOwn(AKSI, b.aksi)) throw new Tolak("Permintaan tidak dikenali.");
     const p = ["masuk", "awal"].includes(b.aksi) ? null : await siapa(b.token);
