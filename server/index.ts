@@ -1,0 +1,259 @@
+// @ts-nocheck
+import postgres from "npm:postgres@3.4.5";
+import webpush from "npm:web-push@3.6.7";
+import { rakit, susun, temuan, syarat, susunBerkas, stok, norma, hitung, hari, plus, r1, nf, hr, u, meter, HAK } from "./mesin.js";
+
+const env = (k) => Deno.env.get(k);
+const sql = postgres(env("SUPABASE_DB_URL"), { prepare: false, max: 3, idle_timeout: 20 });
+const kepala = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "content-type", "Access-Control-Allow-Methods": "POST, OPTIONS", "Cache-Control": "no-store" };
+const jawab = (b, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...kepala, "Content-Type": "application/json" } });
+class Tolak extends Error { constructor(p, s = 400) { super(p); this.s = s; } }
+const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
+const acak = (n) => hex(crypto.getRandomValues(new Uint8Array(n)));
+const sha = async (t) => hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t)));
+async function sandi(pin, garam) {
+  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(pin), "PBKDF2", false, ["deriveBits"]);
+  return hex(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: new TextEncoder().encode(garam), iterations: 100000 }, k, 256));
+}
+const sama = (a, b) => { let d = a.length ^ b.length; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i); return d === 0; };
+const cekPin = (p) => { if (!/^\d{6}$/.test(p || "")) throw new Tolak("PIN harus 6 angka."); if (/^(\d)\1+$/.test(p) || "0123456789876543210".includes(p)) throw new Tolak("PIN terlalu mudah ditebak. Pilih angka lain."); return p; };
+const cekNama = (n) => { n = String(n || "").trim().replace(/\s+/g, " "); if (n.length < 2 || n.length > 40) throw new Tolak("Nama 2 sampai 40 huruf."); return n; };
+const orang = (p) => ({ id: p.id, nama: p.nama, peran: p.peran });
+async function bukaSesi(p) {
+  const t = acak(32);
+  await sql`insert into sesi values(${await sha(t)},${p.id},now()+interval '30 days')`;
+  await sql`delete from sesi where berakhir<now()`;
+  return { token: t, saya: orang(p) };
+}
+async function siapa(t) {
+  const [p] = await sql`select p.* from sesi s join pengguna p on p.id=s.pengguna where s.token=${await sha(String(t || ""))} and s.berakhir>now() and p.aktif`;
+  if (!p) throw new Tolak("Sesi berakhir. Masuk lagi.", 401);
+  return p;
+}
+
+/* ---- aturan isi tiap catatan: n angka, t teks, d tanggal, b ya/tidak ---- */
+const BENTUK = {
+  isi: { alat: "t", liter: "n", hm: "n", kupon: "t?", penuh: "b", operator: "t" },
+  lap: { alat: "t", tgl: "d", hm: "n", jam: "n", rusak: "b", ket: "t?", operator: "t" },
+  masuk: { proyek: "t", ajuan: "t?", pemasok: "t", nodo: "t", surat: "n", liter: "n" },
+  opname: { proyek: "t", liter: "n" },
+  minta: { alat: "t", tgl: "d", jenis: "t", jam: "n", liter: "n", alasan: "t" },
+  klar: { proyek: "t", kunci: "t", penjelasan: "t" },
+  ajuan: { proyek: "t", liter: "n", hari: "n", rencana: "t" },
+  putusan: { status: "t", jam: "n", liter: "n", catatan: "t?" },
+  batal: { alasan: "t" },
+  alat: { nama: "t", jenis: "t", proyek: "t", satuan: "t", kapasitas: "n", operator: "t?", lph: "n", std: "n", hmAwal: "n", saldoAwal: "n", aktif: "b" },
+  setelan: { harga: "n", toleransi: "n", tolStok: "n", foto: "b" },
+};
+function saring(kol, x) {
+  const o = {};
+  for (const [k, j] of Object.entries(BENTUK[kol])) {
+    const v = x?.[k];
+    if (j === "b") o[k] = v === true;
+    else if (j === "n") { const n = Number(v ?? 0); if (!Number.isFinite(n) || n < 0 || n > 1e7) throw new Tolak("Ada angka yang tidak wajar."); o[k] = Math.round(n * 100) / 100; }
+    else if (j === "d") { if (!/^\d{4}-\d\d-\d\d$/.test(v || "")) throw new Tolak("Tanggal tidak dikenali."); o[k] = v; }
+    else { const s = String(v ?? "").trim().slice(0, 600); if (!s && !j.endsWith("?")) throw new Tolak("Ada isian yang masih kosong."); o[k] = s; }
+  }
+  return o;
+}
+const KOL = ["setelan", "alat", "isi", "lap", "minta", "putusan", "masuk", "opname", "batal", "klar", "ajuan", "log"];
+async function muat(q) {
+  const raw = Object.fromEntries(KOL.map((k) => [k, {}]));
+  for (const r of await q`select kol,id,isi from data where kol<>'log'`) raw[r.kol][r.id] = r.isi;
+  return raw;
+}
+const tulis = (q, kol, id, isi) => q`insert into data(kol,id,isi) values(${kol},${id},${q.json(isi)}) on conflict(kol,id) do update set isi=excluded.isi,urut=nextval('urut_data')`;
+
+async function simpanFoto(b64) {
+  const m = /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(b64 || "");
+  if (!m) throw new Tolak("Foto tidak dikenali.");
+  const b = Uint8Array.from(atob(m[1]), (c) => c.charCodeAt(0));
+  if (b.length > 1500000 || b[0] !== 0xff || b[1] !== 0xd8) throw new Tolak("Foto terlalu besar atau rusak.");
+  const id = acak(16);
+  const r = await fetch(`${env("SUPABASE_URL")}/storage/v1/object/foto/${id}.jpg`, { method: "POST", headers: { Authorization: `Bearer ${env("SUPABASE_SERVICE_ROLE_KEY")}`, apikey: env("SUPABASE_SERVICE_ROLE_KEY"), "Content-Type": "image/jpeg" }, body: b });
+  if (!r.ok) { console.error("foto", r.status, await r.text()); throw new Tolak("Foto gagal disimpan. Coba lagi.", 503); }
+  return id;
+}
+
+async function simpan(p, it) {
+  const { kol } = it, luring = it.luring === true, kini = Date.now();
+  if (!BENTUK[kol] || !(HAK[p.peran] || []).includes(kol)) throw new Tolak("Akun ini tidak berhak mencatat bagian ini.", 403);
+  if (!/^[\w.-]{1,80}$/.test(it.id || "")) throw new Tolak("Catatan tidak dikenali.");
+  const x = saring(kol, it.isi);
+  // Catatan tanpa sinyal memakai jam HP, paling lama 3 hari ke belakang.
+  let at = kini;
+  if (luring) { at = Math.min(kini, Number(it.at) || kini); if (at < kini - 3 * 864e5) throw new Tolak("Catatan lebih dari 3 hari. Laporkan ke pimpinan."); }
+  const foto = it.foto ? await simpanFoto(it.foto) : "";
+  let kabar = null;
+  await sql.begin(async (q) => {
+    await q`select pg_advisory_xact_lock(7001)`;
+    const [ada] = await q`select isi from data where kol=${kol} and id=${it.id}`;
+    if (ada && !["alat", "setelan"].includes(kol)) { if (ada.isi.uid === p.id) return; throw new Tolak("Catatan ini sudah ada."); }
+    const raw = await muat(q), D = rakit(raw), t = hari(at);
+    const cap = { uid: p.id, petugas: p.nama, at, ...(foto ? { foto } : {}), ...(luring && kini - at > 6e5 ? { terima: kini } : {}) };
+    const alat = () => { const a = D.alat.find((a) => a.id === x.alat); if (!a || a.aktif === false) throw new Tolak("Alat tidak ditemukan atau tidak aktif."); return a; };
+    const proyek = () => { if (!D.set.proyek.includes(x.proyek)) throw new Tolak("Proyek tidak ditemukan."); return x.proyek; };
+    const wajibFoto = () => { if (D.set.foto && !foto && !it.tanpaFoto) throw new Tolak("Foto wajib dilampirkan."); };
+    let d;
+    if (kol === "isi") {
+      const a = alat(); wajibFoto(); if (!x.liter) throw new Tolak("Isi jumlah liternya.");
+      const h = hitung(a, D, t).at(-1), k = x.kupon ? h?.kupon.find((k) => k.id === x.kupon) : null, sk = stok(D, a.proyek).buku;
+      const jatah = Math.max(0, Math.min(sk, x.kupon ? k?.sisa ?? 0 : !h || h.kunci ? 0 : h.sisa)), lewat = r1(Math.max(0, x.liter - jatah));
+      if (!luring) {
+        if (x.liter > sk) throw new Tolak(`Stok tangki menurut catatan tinggal ${nf(sk)} L.`);
+        if (lewat) throw new Tolak(h?.kunci && !x.kupon ? `Jatah terkunci. Laporan ${hr(h.kunci)} belum masuk.` : `Melebihi sisa ${nf(jatah)} L. Ajukan lembur atau tambahan lebih dulu.`);
+        if (x.hm < meter(D, a)) throw new Tolak(`Meter tidak boleh mundur dari ${nf(meter(D, a))}.`);
+      }
+      if (a.kapasitas && x.liter > a.kapasitas) throw new Tolak(`Kapasitas tangki alat ini hanya ${nf(a.kapasitas)} L.`);
+      d = { ...x, kupon: k ? x.kupon : "", proyek: a.proyek, tgl: t, ...(lewat ? { lewat } : {}) };
+    } else if (kol === "lap") {
+      const a = alat(); wajibFoto();
+      const L = D.lap.filter((l) => l.alat === a.id).sort((m, n) => (m.tgl < n.tgl ? -1 : 1)).at(-1), awal = L ? +L.hm : +a.hmAwal, min = L ? plus(L.tgl, 1) : a.mulai;
+      if (x.tgl < min || x.tgl > t) throw new Tolak(L && x.tgl <= L.tgl ? `Laporan sampai ${hr(L.tgl)} sudah ada.` : "Tanggal laporan tidak sesuai.");
+      const jam = r1(x.rusak ? x.jam : x.hm - awal), n = Math.round((Date.parse(x.tgl) - Date.parse(min)) / 864e5) + 1;
+      if (jam < 0) throw new Tolak(`Meter lebih kecil dari angka awal ${nf(awal)}.`);
+      if (u(a) === "jam" && jam > 24 * n) throw new Tolak("Jam kerja tidak masuk akal, periksa angka meternya.");
+      if (jam < norma(a, x.tgl).std && !x.ket) throw new Tolak("Pilih alasan kenapa kurang dari standar.");
+      d = { ...x, jam, hm: x.rusak ? r1(awal + jam) : x.hm, proyek: a.proyek };
+    } else if (kol === "masuk") {
+      proyek(); wajibFoto(); if (!x.liter) throw new Tolak("Isi liter yang diterima.");
+      if (x.ajuan) { const j = D.ajuan.find((j) => j.id === x.ajuan); if (j?.putus?.status !== "setuju" || D.masuk.some((m) => m.ajuan === x.ajuan)) throw new Tolak("Pengajuan itu belum disetujui atau sudah diterima."); }
+      d = { ...x, tgl: t };
+    } else if (kol === "opname") { proyek(); wajibFoto(); d = { ...x, tgl: t }; }
+    else if (kol === "minta") {
+      const a = alat(), l = x.jenis === "lembur";
+      if (!l && x.jenis !== "tambahan") throw new Tolak("Jenis permintaan tidak dikenali.");
+      if (!(l ? x.jam : x.liter)) throw new Tolak("Isi jumlah yang diminta.");
+      if (l && u(a) === "jam" && x.jam > 16) throw new Tolak("Lembur paling banyak 16 jam.");
+      if (x.tgl < plus(t, -3) || x.tgl > plus(t, 1)) throw new Tolak("Tanggal paling lama 3 hari lalu.");
+      d = { ...x, jam: l ? x.jam : 0, liter: l ? 0 : x.liter, proyek: a.proyek };
+      kabar = { ke: "setuju", judul: l ? "Permintaan lembur" : "Permintaan tambahan solar", isi: `${a.nama}, ${l ? nf(x.jam) + " " + u(a) : nf(x.liter) + " L"}. ${x.alasan}` };
+    } else if (kol === "klar") {
+      const pr = proyek(), T = temuan(D, pr, susun(D, pr, t)).find((c) => c.k && c.k === x.kunci);
+      if (!T || T.st === "tunggu") throw new Tolak("Temuan ini sudah selesai atau sedang menunggu keputusan.");
+      if (x.penjelasan.length < 10) throw new Tolak("Penjelasannya terlalu pendek.");
+      d = { ...x, judul: T.j, tgl: t }; kabar = { ke: "setuju", judul: "Klarifikasi baru", isi: T.j };
+    } else if (kol === "ajuan") {
+      const pr = proyek(), A = susun(D, pr, t);
+      if (!syarat(D, pr, A, t, temuan(D, pr, A)).every((s) => s[1])) throw new Tolak("Berkas belum lengkap atau klarifikasi belum disetujui.");
+      if (!x.liter || !x.hari) throw new Tolak("Isi jumlah liter dan harinya.");
+      d = { ...x, tgl: t, berkas: susunBerkas(D, pr, A, t, x.hari) }; kabar = { ke: "setuju", judul: "Pengajuan stok solar", isi: `${nf(x.liter)} L untuk ${pr}` };
+    } else if (kol === "putusan") {
+      const r = D.minta.find((m) => m.id === it.id) || D.klar.find((m) => m.id === it.id) || D.ajuan.find((m) => m.id === it.id);
+      if (!r) throw new Tolak("Permintaan tidak ditemukan.");
+      if (!["setuju", "tolak"].includes(x.status)) throw new Tolak("Pilih keputusan.");
+      if (r.uid === p.id && p.peran !== "pemilik") throw new Tolak("Tidak bisa memutuskan permintaan sendiri.");
+      if (x.status === "tolak" && !x.catatan) throw new Tolak("Tulis alasan penolakan di catatan.");
+      if (x.status === "setuju" && !r.kunci && !(r.jenis === "lembur" ? x.jam : x.liter)) throw new Tolak("Isi jumlah yang disetujui.");
+      d = { ...x, oleh: p.nama }; kabar = { ke: r.uid, judul: x.status === "setuju" ? "Disetujui" : "Ditolak", isi: (r.judul || r.alasan || r.rencana || "").slice(0, 120) };
+    } else if (kol === "batal") {
+      const [k, i] = it.id.split("."); if (!["isi", "lap", "masuk", "opname"].includes(k) || !raw[k][i]) throw new Tolak("Catatan tidak ditemukan.");
+      if (k === "lap" && D.lap.some((l) => l.alat === raw[k][i].alat && l.tgl > raw[k][i].tgl)) throw new Tolak("Batalkan dulu laporan yang lebih baru.");
+      d = { ...x, oleh: p.nama };
+    } else if (kol === "alat") {
+      proyek(); if (!x.lph || !x.std) throw new Tolak("Acuan dan standar harus lebih dari 0.");
+      const l = raw.alat[it.id], { lph, std, ...z } = x, n = { mulai: t, lph, std };
+      let N = l ? l.norma : [n]; if (l) { const s = norma(l, t); if (s.lph !== lph || s.std !== std) N = [...N.filter((y) => y.mulai !== t), n]; }
+      d = { ...z, norma: N, mulai: l?.mulai || t, hmAwal: l ? l.hmAwal : x.hmAwal, saldoAwal: l ? l.saldoAwal : x.saldoAwal, satuan: l ? l.satuan : x.satuan === "km" ? "km" : "jam", aktif: l ? x.aktif : true };
+      await tulis(q, "log", acak(8), { ...cap, proyek: x.proyek, teks: `Data alat ${x.nama}: acuan ${lph}, standar ${std}, kapasitas ${x.kapasitas} L, ${d.aktif ? "aktif" : "tidak aktif"}` });
+    } else if (kol === "setelan") {
+      const pr = [...new Set((Array.isArray(it.isi?.proyek) ? it.isi.proyek : []).map((s) => String(s).trim().slice(0, 80)).filter(Boolean))].slice(0, 50);
+      if (!pr.length) throw new Tolak("Tulis minimal satu proyek.");
+      const h = D.set.proyek.find((y) => !pr.includes(y) && D.alat.some((a) => a.proyek === y)); if (h) throw new Tolak(`“${h}” masih punya alat. Pindahkan alatnya dulu.`);
+      it.id = "umum"; d = { ...x, proyek: pr };
+      await tulis(q, "log", acak(8), { ...cap, proyek: "", teks: `Pengaturan: harga ${x.harga}, batas di atas acuan ${x.toleransi}%, batas selisih ${x.tolStok} L, foto ${x.foto ? "wajib" : "tidak wajib"}` });
+    }
+    await tulis(q, kol, it.id, { ...d, ...cap });
+  });
+  return kabar;
+}
+
+/* ---- notifikasi ---- */
+async function vapid() {
+  let [k] = await sql`select vapid from konfig where id=1`;
+  if (!k.vapid) { await sql`update konfig set vapid=${sql.json(webpush.generateVAPIDKeys())} where id=1 and vapid is null`; [k] = await sql`select vapid from konfig where id=1`; }
+  return k.vapid;
+}
+async function kirimKabar(k, kecuali) {
+  const L = k.ke === "setuju" ? await sql`select l.* from langganan l join pengguna p on p.id=l.pengguna where p.aktif and p.peran in('pemilik','penyetuju') and p.id<>${kecuali}` : await sql`select l.* from langganan l join pengguna p on p.id=l.pengguna where p.aktif and p.id=${k.ke} and p.id<>${kecuali}`;
+  if (!L.length) return;
+  const v = await vapid(); webpush.setVapidDetails("https://rumahaspirasiarridhanpranoto-max.github.io/logistik-digital/", v.publicKey, v.privateKey);
+  await Promise.all(L.map((l) => webpush.sendNotification({ endpoint: l.endpoint, keys: l.kunci }, JSON.stringify({ judul: k.judul, isi: k.isi }), { TTL: 86400, urgency: "high", timeout: 8000 }).catch(async (e) => { if ([404, 410].includes(e.statusCode)) await sql`delete from langganan where endpoint=${l.endpoint}`; else console.error("kabar", e.statusCode); })));
+}
+
+const AKSI = {
+  async masuk(b) {
+    const salah = new Tolak("Nama atau PIN salah.", 401);
+    const [p] = await sql`select * from pengguna where lower(nama)=lower(${String(b.nama || "").trim()}) and aktif`;
+    if (!p) { await sandi(String(b.pin || ""), "x"); throw salah; }
+    if (p.kunci_sampai && p.kunci_sampai > new Date()) throw new Tolak("Terlalu banyak salah PIN. Coba lagi 15 menit lagi.", 429);
+    // Jatah percobaan dipotong lebih dulu supaya tebakan serentak tetap terhitung.
+    const [c] = await sql`update pengguna set gagal=gagal+1,kunci_sampai=case when gagal+1>=5 then now()+interval '15 minutes' else null end where id=${p.id} and gagal<5 returning gagal`;
+    if (!c) { await sql`update pengguna set gagal=0 where id=${p.id} and (kunci_sampai is null or kunci_sampai<now())`; throw new Tolak("Coba sekali lagi.", 429); }
+    if (!sama(await sandi(String(b.pin || ""), p.garam), p.pin)) throw salah;
+    await sql`update pengguna set gagal=0,kunci_sampai=null where id=${p.id}`;
+    return bukaSesi(p);
+  },
+  async awal(b) {
+    const n = cekNama(b.nama), g = acak(16), h = await sandi(cekPin(b.pin), g), kode = await sha(String(b.kode || ""));
+    const p = await sql.begin(async (q) => {
+      const [k] = await q`update konfig set kode_awal=null where id=1 and kode_awal=${kode} returning id`;
+      if (!k) throw new Tolak("Tautan ini sudah dipakai atau tidak berlaku.", 403);
+      const [p] = await q`insert into pengguna(nama,peran,garam,pin) values(${n},'pemilik',${g},${h}) returning *`; return p;
+    });
+    return bukaSesi(p);
+  },
+  async tarik(b, p) {
+    const R = await sql`select kol,id,isi,urut from data where urut>${Number(b.sejak) || 0} order by urut limit 4000`;
+    return { saya: orang(p), data: R.map((r) => [r.kol, r.id, r.isi]), sejak: Number(R.at(-1)?.urut ?? b.sejak ?? 0), lagi: R.length === 4000 };
+  },
+  async simpan(b, p) { const k = await simpan(p, b); if (k) await kirimKabar(k, p.id).catch((e) => console.error(e)); return { ok: true }; },
+  async keluar(b) { await sql`delete from sesi where token=${await sha(String(b.token))}`; return { ok: true }; },
+  async ganti_pin(b, p) {
+    if (!sama(await sandi(String(b.lama || ""), p.garam), p.pin)) { await sql`update pengguna set gagal=gagal+1,kunci_sampai=case when gagal+1>=5 then now()+interval '15 minutes' end where id=${p.id}`; if (p.gagal >= 4) await sql`delete from sesi where pengguna=${p.id}`; throw new Tolak("PIN lama salah."); }
+    const g = acak(16); await sql`update pengguna set garam=${g},pin=${await sandi(cekPin(b.baru), g)},gagal=0,kunci_sampai=null where id=${p.id}`;
+    await sql`delete from sesi where pengguna=${p.id} and token<>${await sha(String(b.token))}`; return { ok: true };
+  },
+  async orang(b, p) { if (p.peran !== "pemilik") throw new Tolak("Khusus pemilik.", 403); return { orang: (await sql`select id,nama,peran,aktif from pengguna order by aktif desc,nama`).map((x) => ({ ...x })) }; },
+  async orang_simpan(b, p) {
+    if (p.peran !== "pemilik") throw new Tolak("Khusus pemilik.", 403);
+    const n = cekNama(b.nama); if (!HAK[b.peran]) throw new Tolak("Pilih tugasnya.");
+    if (b.id === p.id && (b.peran !== "pemilik" || b.aktif === false)) throw new Tolak("Tidak bisa mencabut hak akun sendiri.");
+    try {
+      if (b.id) {
+        const [x] = await sql`update pengguna set nama=${n},peran=${b.peran},aktif=${b.aktif !== false} where id=${b.id} returning id`; if (!x) throw new Tolak("Akun tidak ditemukan.");
+        if (b.pin) { const g = acak(16); await sql`update pengguna set garam=${g},pin=${await sandi(cekPin(b.pin), g)},gagal=0,kunci_sampai=null where id=${b.id}`; }
+        if ((b.pin || b.aktif === false) && b.id !== p.id) await sql`delete from sesi where pengguna=${b.id}`;
+      } else { const g = acak(16); await sql`insert into pengguna(nama,peran,garam,pin) values(${n},${b.peran},${g},${await sandi(cekPin(b.pin), g)})`; }
+    } catch (e) { if (e.code === "23505") throw new Tolak("Nama itu sudah dipakai."); throw e; }
+    await tulis(sql, "log", acak(8), { uid: p.id, petugas: p.nama, at: Date.now(), proyek: "", teks: `Akun ${n}: ${b.peran}${b.aktif === false ? ", dimatikan" : ""}${b.pin ? ", PIN diatur" : ""}` });
+    return { ok: true };
+  },
+  async kunci_push() { return { kunci: (await vapid()).publicKey }; },
+  async langgan(b, p) {
+    const s = b.langganan || {}; let h = ""; try { const a = new URL(s.endpoint); h = a.protocol === "https:" ? a.hostname : ""; } catch { /* alamat rusak */ }
+    if (!/(^|\.)(googleapis\.com|push\.apple\.com|mozilla\.com|notify\.windows\.com)$/.test(h) || !s.keys?.p256dh || !s.keys?.auth) throw new Tolak("Notifikasi tidak didukung di HP ini.");
+    await sql`insert into langganan values(${s.endpoint},${p.id},${sql.json({ p256dh: s.keys.p256dh, auth: s.keys.auth })}) on conflict(endpoint) do update set pengguna=excluded.pengguna,kunci=excluded.kunci`; return { ok: true };
+  },
+};
+Deno.serve({ port: Number(env("PORT_UJI")) || 8000 }, async (req) => {
+  if (req.method === "OPTIONS") return new Response(null, { headers: kepala });
+  if (req.method !== "POST") return jawab({ nama: "Logistik digital" });
+  try {
+    const t = await req.text(); if (t.length > 2200000) throw new Tolak("Kiriman terlalu besar.", 413);
+    const b = JSON.parse(t);
+    if (b.aksi === "foto") {
+      await siapa(b.token); if (!/^[0-9a-f]{32}$/.test(b.id || "")) throw new Tolak("Foto tidak ditemukan.", 404);
+      const r = await fetch(`${env("SUPABASE_URL")}/storage/v1/object/foto/${b.id}.jpg`, { headers: { Authorization: `Bearer ${env("SUPABASE_SERVICE_ROLE_KEY")}`, apikey: env("SUPABASE_SERVICE_ROLE_KEY") } });
+      if (!r.ok) throw new Tolak("Foto tidak ditemukan.", 404);
+      return new Response(r.body, { headers: { ...kepala, "Content-Type": "image/jpeg" } });
+    }
+    if (!Object.hasOwn(AKSI, b.aksi)) throw new Tolak("Permintaan tidak dikenali.");
+    const p = ["masuk", "awal"].includes(b.aksi) ? null : await siapa(b.token);
+    return jawab(await AKSI[b.aksi](b, p));
+  } catch (e) {
+    if (e instanceof Tolak) return jawab({ salah: e.message }, e.s);
+    if (e instanceof SyntaxError) return jawab({ salah: "Permintaan rusak." }, 400);
+    console.error(e); return jawab({ salah: "Server sedang bermasalah. Coba lagi." }, 500);
+  }
+});
