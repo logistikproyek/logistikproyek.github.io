@@ -1,5 +1,5 @@
 -- Satu baris per perusahaan. Semua data dan akun menempel ke sini.
-create table usaha(id uuid primary key default gen_random_uuid(),kode text not null unique,nama text not null,kontak text not null default '',wa text not null default '',email text not null default '',catatan text not null default '',paket text not null check(paket in('tetap','trial','bulanan','tahunan')),berakhir text,dihentikan boolean not null default false,unduh_sampai text,kode_awal text,kode_sampai timestamptz,dibuat timestamptz not null default now());
+create table usaha(id uuid primary key default gen_random_uuid(),kode text not null unique,nama text not null,kontak text not null default '',wa text not null default '',email text not null default '',catatan text not null default '',paket text not null check(paket in('tetap','trial','bulanan','tahunan')),berakhir text,dihentikan boolean not null default false,unduh_sampai text,maks_unit int,kode_awal text,kode_sampai timestamptz,dibuat timestamptz not null default now());
 create table pengelola(id uuid primary key default gen_random_uuid(),nama text not null,garam text not null,sandi text not null,gagal int not null default 0,kunci_sampai timestamptz);
 create unique index pengelola_nama on pengelola(lower(nama));
 create table sesi_pengelola(token text primary key,pengelola uuid not null references pengelola on delete cascade,berakhir timestamptz not null);
@@ -15,7 +15,7 @@ create table data(usaha uuid not null references usaha,kol text not null,id text
 create index data_urut on data(usaha,urut);
 create table langganan(endpoint text primary key,pengguna uuid not null references pengguna on delete cascade,kunci jsonb not null);
 create index langganan_pengguna on langganan(pengguna);
-create table konfig(id int primary key check(id=1),vapid jsonb,kode_awal text,tarif jsonb not null default '{"bulanan":0,"tahunan":0,"tarik":0,"email":"logistikproyek39@gmail.com","wa":"","cara":""}');
+create table konfig(id int primary key check(id=1),vapid jsonb,kode_awal text,tarif jsonb not null default '{"paket":[{"nama":"Mulai","maks":6,"harga":300000},{"nama":"Proyek","maks":11,"harga":500000},{"nama":"Kontraktor","maks":27,"harga":1150000}],"tambah":45000,"tarik":0,"email":"logistikproyek39@gmail.com","wa":"","cara":""}');
 insert into konfig(id) values(1);
 alter table pengguna enable row level security;alter table sesi enable row level security;alter table data enable row level security;alter table langganan enable row level security;alter table konfig enable row level security;alter table usaha enable row level security;alter table pengelola enable row level security;alter table sesi_pengelola enable row level security;alter table bayar enable row level security;alter table kelola_log enable row level security;
 revoke all on pengguna,sesi,data,langganan,konfig,usaha,pengelola,sesi_pengelola,bayar,kelola_log from public;

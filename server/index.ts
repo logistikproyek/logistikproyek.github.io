@@ -25,7 +25,7 @@ const cekNama = (n) => { n = String(n || "").trim().replace(/\s+/g, " "); if (n.
 const bolehExcel = (p) => p.peran === "pemilik" || p.excel === true;
 const orang = (p) => ({ id: p.id, nama: p.nama, peran: p.peran, excel: bolehExcel(p), usaha: p.usaha_nama, kode: p.usaha_kode, langganan: { paket: p.paket, berakhir: p.berakhir, sisa: p.masa.sisa } });
 // Setiap akun selalu dibaca bersama perusahaannya, dan setiap kueri data di bawah dibatasi p.usaha.
-const AKUN = () => sql`select p.*,u.nama usaha_nama,u.kode usaha_kode,u.paket,u.berakhir,u.dihentikan,u.unduh_sampai from pengguna p join usaha u on u.id=p.usaha`;
+const AKUN = () => sql`select p.*,u.nama usaha_nama,u.kode usaha_kode,u.paket,u.berakhir,u.dihentikan,u.unduh_sampai,u.maks_unit from pengguna p join usaha u on u.id=p.usaha`;
 const lengkap = (p) => p && { ...p, masa: masa(p, hari(Date.now())) };
 const tarif = async () => (await sql`select tarif from konfig where id=1`)[0].tarif;
 async function bukaSesi(p) {
@@ -48,10 +48,10 @@ async function jaga(p, b) {
   throw new Tolak("Masa langganan sudah berakhir.", 402, { habis: await ketHabis(p) });
 }
 async function ketHabis(p) {
-  const m = p.masa, o = { usaha: p.usaha_nama, kode: p.usaha_kode, paket: p.paket, berakhir: p.berakhir, dihentikan: p.dihentikan, pemilik: p.peran === "pemilik", nama: p.nama };
+  const m = p.masa, o = { usaha: p.usaha_nama, kode: p.usaha_kode, paket: p.paket, berakhir: p.berakhir, dihentikan: p.dihentikan, maks: p.maks_unit, pemilik: p.peran === "pemilik", nama: p.nama };
   if (!o.pemilik) return o;
-  const [d] = await sql`select isi from data where usaha=${p.usaha} and kol='setelan' and id='umum'`;
-  return { ...o, gratis: m.gratis, batas: m.batas, unduh: m.unduh ? p.unduh_sampai : null, proyek: m.unduh ? d?.isi?.proyek || [] : [], tarif: await tarif() };
+  const [d] = await sql`select isi from data where usaha=${p.usaha} and kol='setelan' and id='umum'`, [n] = await sql`select count(*)::int n from data where usaha=${p.usaha} and kol='alat' and isi->>'aktif' is distinct from 'false'`;
+  return { ...o, unit: n.n, gratis: m.gratis, batas: m.batas, unduh: m.unduh ? p.unduh_sampai : null, proyek: m.unduh ? d?.isi?.proyek || [] : [], tarif: await tarif() };
 }
 
 /* ---- aturan isi tiap catatan: n angka, t teks, d tanggal, b ya/tidak ---- */
@@ -190,6 +190,7 @@ async function simpan(p, it) {
       proyek(); if (D.alat.some((a) => a.id !== it.id && a.seri && a.seri.toLowerCase() === x.seri.toLowerCase())) throw new Tolak("Nomor seri atau plat ini sudah terdaftar di alat lain.");
       if (!foto && !raw.alat[it.id]?.foto) throw new Tolak("Foto alat wajib dilampirkan.");
       if (!x.lph || !x.std) throw new Tolak("Acuan dan standar harus lebih dari 0.");
+      if (p.maks_unit && (!raw.alat[it.id] || (x.aktif && raw.alat[it.id].aktif === false)) && D.alat.filter((a) => a.id !== it.id && a.aktif !== false).length >= p.maks_unit) throw new Tolak(`Paket ini untuk ${p.maks_unit} unit aktif. Tambah paketnya di Lainnya, Langganan, atau nonaktifkan unit yang tidak dipakai.`);
       const l = raw.alat[it.id], { lph, std, ...z } = x, n = { mulai: t, lph, std };
       let N = l ? l.norma : [n]; if (l) { const s = norma(l, t); if (s.lph !== lph || s.std !== std) N = [...N.filter((y) => y.mulai !== t), n]; }
       d = { ...z, ...(l?.foto ? { foto: l.foto } : {}), norma: N, mulai: l?.mulai || t, hmAwal: l ? l.hmAwal : x.hmAwal, saldoAwal: l ? l.saldoAwal : x.saldoAwal, satuan: l ? l.satuan : x.satuan === "km" ? "km" : "jam", aktif: l ? x.aktif : true };
