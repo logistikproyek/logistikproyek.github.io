@@ -64,15 +64,16 @@ async function muat(q) {
 }
 const tulis = (q, kol, id, isi) => q`insert into data(kol,id,isi) values(${kol},${id},${q.json(isi)}) on conflict(kol,id) do update set isi=excluded.isi,urut=nextval('urut_data')`;
 
-async function simpanFoto(b64) {
+function bacaFoto(b64) {
   const m = /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(b64 || "");
   if (!m) throw new Tolak("Foto tidak dikenali.");
   const b = Uint8Array.from(atob(m[1]), (c) => c.charCodeAt(0));
   if (b.length > 1500000 || b[0] !== 0xff || b[1] !== 0xd8) throw new Tolak("Foto terlalu besar atau rusak.");
-  const id = acak(16);
+  return b;
+}
+async function simpanFoto(id, b) {
   const r = await fetch(`${env("SUPABASE_URL")}/storage/v1/object/foto/${id}.jpg`, { method: "POST", headers: { Authorization: `Bearer ${env("SUPABASE_SERVICE_ROLE_KEY")}`, apikey: env("SUPABASE_SERVICE_ROLE_KEY"), "Content-Type": "image/jpeg" }, body: b });
   if (!r.ok) { console.error("foto", r.status, await r.text()); throw new Tolak("Foto gagal disimpan. Coba lagi.", 503); }
-  return id;
 }
 
 async function simpan(p, it) {
@@ -83,7 +84,7 @@ async function simpan(p, it) {
   // Catatan tanpa sinyal memakai jam HP, paling lama 3 hari ke belakang.
   let at = kini;
   if (luring) { at = Math.min(kini, Number(it.at) || kini); if (at < kini - 3 * 864e5) throw new Tolak("Catatan lebih dari 3 hari. Laporkan ke pimpinan."); }
-  const foto = it.foto ? await simpanFoto(it.foto) : "";
+  const bita = it.foto ? bacaFoto(it.foto) : null, foto = bita ? acak(16) : "";
   let kabar = null;
   await sql.begin(async (q) => {
     await q`select pg_advisory_xact_lock(7001)`;
@@ -163,6 +164,7 @@ async function simpan(p, it) {
       it.id = "umum"; d = { ...x, proyek: pr };
       await tulis(q, "log", acak(8), { ...cap, proyek: "", teks: `Pengaturan: harga ${x.harga}, batas di atas acuan ${x.toleransi}%, batas selisih ${x.tolStok} L, foto ${x.foto ? "wajib" : "tidak wajib"}` });
     }
+    if (bita) await simpanFoto(foto, bita); // hanya setelah semua pemeriksaan lolos
     await tulis(q, kol, it.id, { ...d, ...cap });
   });
   return kabar;
