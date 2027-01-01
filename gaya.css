@@ -9,7 +9,7 @@ h1{font-size:46px}h2{font-size:31px}h3{font-size:27px}p{margin:0}
 button,input,select,textarea{font:inherit;color:inherit}
 button,.btn{min-height:48px;padding:8px 16px;border:0;background:light-dark(#dcd4bb,#3d3825);border-radius:14px;font-weight:600;cursor:pointer;text-decoration:none;color:inherit;display:inline-flex;gap:8px;align-items:center;justify-content:center;transition:transform .12s}
 button:active,.btn:active{transform:scale(.97)}
-button.u{background:var(--k);color:var(--ki);box-shadow:0 3px 0 #c98f00}button:disabled{opacity:.4;cursor:not-allowed;box-shadow:none}
+button.u,.btn.u{background:var(--k);color:var(--ki);box-shadow:0 3px 0 #c98f00}button:disabled{opacity:.4;cursor:not-allowed;box-shadow:none}
 .ik{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
 :focus-visible{outline:3px solid #ff7a1a;outline-offset:2px}
 .mu{color:var(--mu)}.r{color:var(--m)}.sm{font-size:14px}.scroll{overflow-x:auto}
@@ -17,7 +17,7 @@ button.u{background:var(--k);color:var(--ki);box-shadow:0 3px 0 #c98f00}button:d
 
 
 #info div{background:var(--st);color:#fff;font-size:14px;padding:8px 16px;display:flex;gap:12px;align-items:center;justify-content:center}
-#info button{min-height:44px;background:#3a3626;color:#fff;flex:none}
+#info button,#info .btn{min-height:44px;background:#3a3626;color:#fff;flex:none}
 header{position:relative;background:linear-gradient(#ff7d1c,#ffb01f 58%,#ffdb6b);color:var(--ki);overflow:hidden}
 header .w{position:relative;z-index:1;padding-block:24px 78px;min-height:266px}
 #langit{position:absolute;inset:auto 0 0;width:100%;height:190px}
