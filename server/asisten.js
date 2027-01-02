@@ -1,5 +1,5 @@
 // Pintu baca untuk asisten AI (MCP lewat HTTP). Hanya membaca, tidak pernah mengirim foto atau data KTP.
-import { rakit, susun, temuan, stok, hari, plus, nf, rp, hr, wk, u, jml, norma, sebab, eskalasi, titik, JENJANG, TINGKAT } from "./mesin.js";
+import { rakit, susun, temuan, stok, hari, plus, nf, rp, hr, wk, u, jml, norma, kelasAlat, performa, NILAI, sebab, eskalasi, titik, JENJANG, TINGKAT } from "./mesin.js";
 const TGL = { type: "string", pattern: "^\\d{4}-\\d\\d-\\d\\d$" }, PR = { type: "string", description: "Nama proyek. Kosongkan untuk semua proyek." };
 const alat = (name, title, description, properties, required = []) => ({ name, title, description, inputSchema: { type: "object", properties, required, additionalProperties: false }, annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false } });
 export const DAFTAR = [
@@ -22,7 +22,7 @@ export function jalankan(nama, a, raw) {
     },
     pemakaian_alat(p) {
       const d = cek(a.dari), s = cek(a.sampai); if (d > s || plus(d, 400) < s) throw new Salah("Rentang tanggal paling lama 400 hari."); const A = susun(D, p, s);
-      return `Tanggal ${d} sampai ${s}.\n` + baris(A.map(({ a: x, H, h, uj }) => { const r = H.filter((y) => y.tgl >= d), L = jml(r, (y) => y.masuk), J = jml(r, (y) => y.jam), liar = jml(r, (y) => y.liar); return `${x.nama}: ${nf(L)} L${D.set.harga ? ` (${rp(L * D.set.harga)})` : ""}, kerja ${nf(J)} ${u(x)}, acuan ${nf(h.n.lph, 2)} L per ${u(x)}, hasil uji tangki penuh ${uj ? nf(uj.lph, 2) + ` L per ${u(x)}` : "belum ada"}${liar ? `, ${nf(liar)} ${u(x)} tanpa izin lembur` : ""}`; }), "Belum ada alat aktif.");
+      return `Tanggal ${d} sampai ${s}.\n` + baris(A.map(({ a: x, H, h, uj }) => { const r = H.filter((y) => y.tgl >= d), L = jml(r, (y) => y.masuk), J = jml(r, (y) => y.jam), liar = jml(r, (y) => y.liar); return `${x.nama}${kelasAlat(x) ? ` (kelas usia ${kelasAlat(x)})` : ""}: ${nf(L)} L${D.set.harga ? ` (${rp(L * D.set.harga)})` : ""}, kerja ${nf(J)} ${u(x)}, acuan ${nf(h.n.lph, 2)} L per ${u(x)}, hasil uji tangki penuh ${uj ? nf(uj.lph, 2) + ` L per ${u(x)}` : "belum ada"}${(p => p.nilai === "belum" ? ", belum bisa dinilai boros atau wajar" : `, wajar untuk usianya ${nf(p.wajar, 2)}, penilaian ${NILAI[p.nilai].toLowerCase()} (${p.beda > 0 ? "+" : ""}${nf(p.beda, 0)}%)`)(performa(D, x, h.n.lph, uj, s))}${liar ? `, ${nf(liar)} ${u(x)} tanpa izin lembur` : ""}`; }), "Belum ada alat aktif.");
     },
     menunggu_keputusan(p) {
       const L = [...D.minta.filter((m) => m.proyek === p && !m.putus).map((m) => { const x = nm(m.alat), n = m.jenis === "tambahan" ? m.liter : m.jam * norma(x, m.tgl).lph; return [m.at, `${m.jenis === "pindah" ? `Operator ${m.operator} pindah dari ${nm(m.dari)?.nama} ke ${x.nama} ${nf(m.jam)} jam` : m.jenis === "lembur" ? `Lembur ${x.nama} ${nf(m.jam)} ${u(x)}` : `Tambahan solar ${x.nama}`}, ${nf(n)} L${D.set.harga ? ` (${rp(n * D.set.harga)})` : ""}, untuk ${hr(m.tgl)}. Alasan: "${m.alasan}"`, m]; }),

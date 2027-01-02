@@ -54,7 +54,8 @@ const nf=(x,d=1)=>(+x||0).toLocaleString('id-ID',{maximumFractionDigits:d}),rp=x
 const hr=t=>new Date(t+'T12:00:00').toLocaleDateString('id-ID',{weekday:'short',day:'numeric',month:'short'}),wk=a=>new Date(a).toLocaleString('id-ID',{timeZone:'Asia/Jakarta',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
 const u=a=>a.satuan==='km'?'km':'jam';
 const rakit=raw=>{const ok=k=>Object.entries(raw[k]).filter(([i])=>!raw.batal[k+'.'+i]).map(([i,d])=>({...d,id:i}));
-  return{set:{harga:0,toleransi:10,tolStok:20,foto:true,naikP:2,naikB:24,proyek:[],...raw.setelan.umum},masalah:Object.entries(raw.masalah||{}).map(([i,d])=>({...d,id:i,tanggap:Object.entries(raw.tanggap||{}).filter(([,t])=>t.masalah===i).map(([j,t])=>({...t,id:j})).sort((x,y)=>x.at-y.at)})).sort((a,b)=>b.at-a.at),eos:Object.entries(raw.eos||{}).map(([i,d])=>({...d,id:i,input:raw.eosok?.[i]})).sort((a,b)=>b.at-a.at),alat:Object.entries(raw.alat).map(([i,d])=>({...d,id:i})).sort((a,b)=>a.nama.localeCompare(b.nama)),isi:ok('isi'),lap:ok('lap'),minta:ok('minta').map(m=>({...m,putus:raw.putusan[m.id]})),masuk:ok('masuk'),opname:ok('opname'),klar:ok('klar').map(m=>({...m,putus:raw.putusan[m.id]})),ajuan:ok('ajuan').map(m=>({...m,putus:raw.putusan[m.id]})),operator:Object.entries(raw.operator||{}).map(([i,d])=>{const pid=i+'-'+(d.versi||1);return{...d,id:i,pid,putus:raw.putusan[pid]}}).sort((a,b)=>a.nama.localeCompare(b.nama))}};
+  const pt=i=>{const p=raw.putusan[i];return p?.status==='naik'?{naik:p}:{putus:p}};
+  return{set:{harga:0,toleransi:10,tolStok:20,foto:true,naikP:2,naikB:24,koefA:1,koefB:1.05,koefC:1.1,koefD:1.2,proyek:[],...raw.setelan.umum},masalah:Object.entries(raw.masalah||{}).map(([i,d])=>({...d,id:i,tanggap:Object.entries(raw.tanggap||{}).filter(([,t])=>t.masalah===i).map(([j,t])=>({...t,id:j})).sort((x,y)=>x.at-y.at)})).sort((a,b)=>b.at-a.at),eos:Object.entries(raw.eos||{}).map(([i,d])=>({...d,id:i,input:raw.eosok?.[i]})).sort((a,b)=>b.at-a.at),alat:Object.entries(raw.alat).map(([i,d])=>({...d,id:i})).sort((a,b)=>a.nama.localeCompare(b.nama)),isi:ok('isi'),lap:ok('lap'),minta:ok('minta').map(m=>({...m,...pt(m.id)})),masuk:ok('masuk'),opname:ok('opname'),klar:ok('klar').map(m=>({...m,...pt(m.id)})),ajuan:ok('ajuan').map(m=>({...m,...pt(m.id)})),operator:Object.entries(raw.operator||{}).map(([i,d])=>{const pid=i+'-'+(d.versi||1);return{...d,id:i,pid,...pt(pid)}}).sort((a,b)=>a.nama.localeCompare(b.nama))}};
 const susun=(D,pr,t)=>D.alat.filter(a=>a.proyek===pr&&a.aktif!==false).map(a=>{const H=hitung(a,D,t);return{a,H,h:H.at(-1),uj:uji(a,D.isi)}}).filter(x=>x.h);
 /* Temuan: data yang tidak cocok. Setiap temuan punya kunci tetap, dan baru selesai setelah klarifikasinya disetujui. */
 const terakhir=(D,pr)=>D.ajuan.filter(x=>x.proyek===pr&&x.putus?.status==='setuju').sort((a,b)=>b.at-a.at)[0];
@@ -68,7 +69,7 @@ function temuan(D,pr,A){const o=[],dari=terakhir(D,pr)?.at||0,dt=dari?hari(dari)
       if(x.liar>0)T(`lb-${a.id}-${x.tgl}`,`${a.nama} jalan ${nf(x.liar)} ${u(a)} tanpa izin, ${hr(x.tgl)}`,`Setara ${nf(x.liar*x.n.lph)} L, dilaporkan ${x.lap.petugas}`);
       if(x.lap.rusak){if(a.meter!=='rusak')T('mr-'+x.lap.id,`${a.nama} dilaporkan dengan meter rusak, ${hr(x.tgl)}`,`${nf(x.jam)} ${u(a)} diisi manual oleh ${x.lap.petugas}. Kalau meternya memang rusak, tandai di data alat`)}
       else for(const i of D.isi)if(i.alat===a.id&&i.tgl===x.tgl&&i.hm>x.lap.hm+.1)T('hm-'+i.id,`${a.nama}: meter saat isi ${nf(i.hm)}, di laporan ${nf(x.lap.hm)}, ${hr(x.tgl)}`,`Isi oleh ${i.petugas}, lapor oleh ${x.lap.petugas}`)}
-    if(uj&&uj.jam>=(a.satuan==='km'?200:16)){const b=(uj.lph/h.n.lph-1)*100,l=D.isi.filter(i=>i.alat===a.id&&i.penuh).sort((x,y)=>y.at-x.at)[0];if(b>D.set.toleransi)T('br-'+l.id,`${a.nama} memakai ${nf(uj.lph,2)} L/${u(a)}, acuan ${nf(h.n.lph,2)}`,`Lebih ${nf(b,0)}%, periksa alat atau kebocoran`)}
+    const pf=performa(D,a,h.n.lph,uj);if(pf.nilai==='boros'){const b=pf.beda,l=D.isi.filter(i=>i.alat===a.id&&i.penuh).sort((x,y)=>y.at-x.at)[0];T('br-'+l.id,`${a.nama} memakai ${nf(uj.lph,2)} L/${u(a)}, wajarnya ${nf(pf.wajar,2)}${pf.kelas?` untuk kelas usia ${pf.kelas}`:''}`,`Lebih ${nf(b,0)}%, periksa alat atau kebocoran`)}
     for(const x of H)if(x.tgl>=dt&&x.lap?.operator&&x.jam>0){const k=kunciOp(x.lap.operator)+x.tgl,o=ganda[k]??={n:x.lap.operator,t:x.tgl,jam:0,batas:0,A:[]};o.jam+=u(a)==='jam'?x.jam:0;o.batas=Math.max(o.batas,x.n.std)+x.izin;o.A.push(a.nama)}
     if(h.kunci)T('',`${a.nama}: laporan ${hr(h.kunci)} belum masuk`,'Lengkapi laporannya',1);
   }
@@ -91,7 +92,11 @@ function susunBerkas(D,pr,A,t,jmlHari){const L=terakhir(D,pr),dr=L?L.tgl:'0',s=s
     klar:D.klar.filter(c=>c.proyek===pr&&c.putus?.status==='setuju'&&c.at>(L?.at||0)).slice(-40).map(c=>({judul:c.judul,penjelasan:c.penjelasan,petugas:c.petugas,oleh:c.putus.oleh}))}}
 const meter=(D,a)=>Math.max(+a.hmAwal||0,...D.lap.filter(x=>x.alat===a.id).map(x=>+x.hm),...D.isi.filter(x=>x.alat===a.id).map(x=>+x.hm));
 // Siapa boleh mencatat apa. Pengisi solar dan pelapor jam kerja sengaja dipisah.
-const HAK={logistik:['isi','masuk','opname','minta','klar','ajuan','operator','masalah','tanggap','eos'],pengawas:['lap','minta','klar','opname','ajuan','masalah','tanggap','eos'],lapangan:['isi','lap','masuk','opname','minta','klar','ajuan','operator','masalah','tanggap','eos'],penyetuju:['putusan','minta','alat','operator','masalah','tanggap','eosok'],pantau:['masalah','tanggap','eosok'],pemilik:['isi','lap','masuk','opname','minta','klar','ajuan','putusan','batal','alat','setelan','operator','masalah','tanggap','eos','eosok']};
+const HAK={logistik:['isi','masuk','opname','minta','klar','ajuan','operator','masalah','tanggap','eos'],pengawas:['lap','minta','klar','opname','ajuan','masalah','tanggap','eos'],lapangan:['isi','lap','masuk','opname','minta','klar','ajuan','operator','masalah','tanggap','eos'],penyetuju:['putusan','batal','minta','alat','operator','masalah','tanggap','eosok'],kelola:['alat','setelan','operator','masalah','tanggap'],pantau:['masalah','tanggap','eosok'],
+  pemilik:['putusan','masalah','tanggap']};
+/* Pemilik hanya memutuskan yang tidak bisa diputuskan penyetuju: yang diteruskan, yang diminta penyetuju sendiri, atau yang dibiarkan lewat batas waktu. */
+const kePemilik=(m,S,kini)=>m.naik?'Diteruskan penyetuju':m.bos?'Diminta oleh penyetuju':kini-m.at>=(m.jenis?+S.naikP||2:+S.naikB||24)*36e5?'Lewat batas waktu di penyetuju':'';
+
 /* Operator hanya bisa menjalankan satu alat pada satu waktu.
    Alat pertama yang diisi hari itu menjadi alat aktifnya. Pindah alat perlu izin, dan alat baru hanya mendapat sisa jam kerjanya. */
 const kunciOp=n=>String(n||'').trim().toLowerCase().replace(/\s+/g,' ');
@@ -105,7 +110,7 @@ function cekOp(D,op,a,t){const k=kerjaOp(D,op,t);if(k.aktif&&k.aktif!==a.id)retu
   if(k.p&&k.p.alat===a.id)return{kunci:null,sisa:r1(Math.max(0,k.p.putus.jam*norma(a,t).lph-jml(D.isi.filter(x=>x.tgl===t&&x.alat===a.id&&x.at>k.p.putus.at&&!x.kupon&&(x.kartu===op.id||x.opId===op.id)),x=>x.liter)))};
   return{kunci:null,sisa:Infinity}}
 /* Masalah naik bertahap kalau tidak ditangani: 1 pengawas, 2 penyetuju, 3 pemilik. */
-const JENIS=['Hujan','Alat rusak','Solar','Material','Tenaga kerja','Keselamatan','Lokasi atau warga','Lainnya'],TINGKAT={catatan:'Hanya dicatat',biasa:'Biasa',penting:'Penting',darurat:'Darurat'},JENJANG=['','Pengawas','Penyetuju','Pemilik'],TAHAP={pantau:0,logistik:0,pengawas:1,lapangan:1,penyetuju:2,pemilik:3};
+const JENIS=['Hujan','Alat rusak','Solar','Material','Tenaga kerja','Keselamatan','Lokasi atau warga','Lainnya'],TINGKAT={catatan:'Hanya dicatat',biasa:'Biasa',penting:'Penting',darurat:'Darurat'},JENJANG=['','Pengawas','Penyetuju','Pemilik'],TAHAP={pantau:0,logistik:0,kelola:0,pengawas:1,lapangan:1,penyetuju:2,pemilik:3};
 const tahapAwal=(tingkat,peran)=>tingkat==='darurat'?3:peran==='pantau'?2:Math.min(3,(TAHAP[peran]||0)+1);
 function eskalasi(m,S,kini){const batas=(m.tingkat==='darurat'?1:m.tingkat==='penting'?+S.naikP||2:+S.naikB||24)*36e5,o={lv:m.lv||1,tutup:null,pegang:'',naik:[],batas:0,lewat:false};let jam=m.at;
   if(m.tingkat==='catatan'){o.tutup=m.tanggap.find(t=>t.aksi==='tutup')||(m.sampai?{at:m.at,petugas:m.petugas,sampai:m.sampai}:null);return o}
@@ -125,13 +130,20 @@ function sebab(D,pr,dari,sampai,log=[],batal={}){const L=[],nm=i=>D.alat.find(a=
   const H={};for(const x of L)if(x.hilang){const h=H[x.pokok]??={nama:x.pokok,jam:0,kali:0};h.jam=r1(h.jam+x.hilang);h.kali++}
   const K={};for(const x of L){const k=x.j.startsWith('Masalah')?'Masalah':x.j;K[k]=(K[k]||0)+1}
   return{hilang:Object.values(H).sort((a,b)=>b.jam-a.jam),jumlah:Object.entries(K).sort((a,b)=>b[1]-a[1]),daftar:L.sort((a,b)=>b.at-a.at)}}
+// Kelas usia alat. Kalau tahun pembuatannya diketahui, kelasnya naik sendiri setiap tahun.
+const KELAS={A:'Prima, 0-3 tahun',B:'Menengah, 4-7 tahun',C:'Tua, 8-12 tahun',D:'Sangat tua, di atas 12 tahun'};
+const kelasAlat=(a,t=hari(Date.now()))=>{if(!a.tahun)return a.kelas||'';const n=Math.max(0,+t.slice(0,4)-a.tahun);return n<=3?'A':n<=7?'B':n<=12?'C':'D'};
+/* Penilaian boros atau wajar. Koefisien usia hanya untuk menilai, tidak pernah mengubah kuota. */
+const NILAI={hemat:'Hemat',wajar:'Wajar',boros:'Boros',belum:'Belum bisa dinilai'};
+function performa(D,a,lph,uj,t){const kelas=kelasAlat(a,t),koef=kelas?+D.set['koef'+kelas]||1:1,wajar=lph*koef;if(!uj||uj.jam<(a.satuan==='km'?200:16))return{kelas,koef,wajar,nyata:uj?uj.lph:null,jam:uj?uj.jam:0,beda:null,nilai:'belum'};
+  const beda=(uj.lph/wajar-1)*100;return{kelas,koef,wajar,nyata:uj.lph,jam:uj.jam,beda,nilai:beda>+D.set.toleransi?'boros':beda<-5?'hemat':'wajar'}}
 const titik=j=>String(j||'').replace(':','.');
 const lampiran=x=>[x.foto,...(x.bukti||[]).map(b=>b.id)].filter(Boolean);
 const platRapi=p=>String(p||'').toUpperCase().replace(/[^A-Z0-9]/g,'').replace(/^([A-Z]{1,2})(\d{1,4})([A-Z]{0,3})$/,'$1 $2 $3').trim();
 /* Ringkasan satu hari untuk EOS. */
 function ringkasHari(D,pr,t){const A=susun(D,pr,t),di=x=>x.proyek===pr&&(x.tgl||hari(x.at))===t,lalu=L=>L.filter(x=>hari(x.at)<=t),s=stok({masuk:lalu(D.masuk),isi:lalu(D.isi),opname:lalu(D.opname)},pr),op=s.opname.filter(x=>x.tgl===t)[0],M=D.masuk.filter(di);
   return{solar:{masuk:r1(jml(M,x=>x.liter)),keluar:r1(jml(D.isi.filter(di),x=>x.liter)),stok:s.buku,ukur:op?op.liter:null,selisih:op?.selisih??null,harga:+D.set.harga||0},
-    alat:A.map(({a,h})=>({nama:a.nama,jenis:a.jenis,seri:a.seri||'',operator:h.lap?.operator||'',satuan:u(a),liter:h.masuk,kerja:h.jam,standar:h.n.std,lembur:h.izin,tanpaIzin:h.liar,meter:h.lap?.hm??null,acuan:h.n.lph,sebab:h.lap?.ket||'',dari:h.lap?.dari||'',sampai:h.lap?.sampai||'',pelapor:h.lap?.petugas||''})),
+    alat:A.map(({a,h})=>({nama:a.nama,jenis:a.jenis,seri:a.seri||'',usia:kelasAlat(a,t),operator:h.lap?.operator||'',satuan:u(a),liter:h.masuk,kerja:h.jam,standar:h.n.std,lembur:h.izin,tanpaIzin:h.liar,meter:h.lap?.hm??null,acuan:h.n.lph,sebab:h.lap?.ket||'',dari:h.lap?.dari||'',sampai:h.lap?.sampai||'',pelapor:h.lap?.petugas||''})),
     masuk:M.map(x=>({pemasok:x.pemasok,nodo:x.nodo,plat:x.platDatang||x.plat||'',surat:x.surat,liter:x.liter,penerima:x.petugas})),
     masalah:D.masalah.filter(di).map(m=>({jenis:m.jenis,tingkat:TINGKAT[m.tingkat],uraian:m.uraian,dari:m.dari||'',sampai:m.sampai||m.tanggap.find(t=>t.sampai)?.sampai||'',status:eskalasi(m,D.set,Date.now()).tutup?'Selesai':'Terbuka',pelapor:m.petugas})),
     belum:temuan(D,pr,A).map(x=>x.j),belumLapor:A.filter(x=>!x.h.lap).map(x=>x.a.nama)}}
@@ -143,7 +155,7 @@ const teksSesi=S=>(S||[]).map(([a,b])=>`${a.replace(':','.')}-${b.replace(':','.
 const kartuSah=o=>o.aktif!==false&&o.putus?.status==='setuju';
 // Periksa bentuk NIK: 16 angka, kode provinsi, tanggal lahir (perempuan +40), dan bulan yang masuk akal.
 const nikWajar=n=>{const m=/^(\d\d)\d{4}(\d\d)(\d\d)\d{6}$/.exec(n||'');if(!m)return false;const[p,h,b]=[+m[1],+m[2],+m[3]];return p>=11&&p<=97&&(h>=1&&h<=31||h>=41&&h<=71)&&b>=1&&b<=12&&!/0000$/.test(n)};
-const PERAN={logistik:'Logistik, mengisi solar',pengawas:'Pengawas, melapor jam kerja',lapangan:'Lapangan, mengisi dan melapor',penyetuju:'Penyetuju',pantau:'Pemantau, hanya melihat',pemilik:'Pemilik'};
+const PERAN={logistik:'Logistik, mengisi solar',pengawas:'Pengawas, melapor jam kerja',lapangan:'Lapangan, mengisi dan melapor',penyetuju:'Penyetuju',kelola:'Pengelola, mendaftarkan alat dan petugas',pantau:'Pemantau, hanya melihat',pemilik:'Pemilik, memantau dan memutuskan yang diteruskan'};
 // Teks tetap untuk membandingkan dua ringkasan, urutan kuncinya diabaikan.
 const tetap=x=>Array.isArray(x)?'['+x.map(tetap).join()+']':x&&typeof x==='object'?'{'+Object.keys(x).sort().map(k=>k+':'+tetap(x[k])).join()+'}':JSON.stringify(x??null);
-export{tetap,kunciOp,cariOp,kerjaOp,cekOp,JENIS,TINGKAT,JENJANG,TAHAP,tahapAwal,eskalasi,sebab,titik,lampiran,platRapi,ringkasHari,pad,iso,hari,plus,r1,jml,norma,hitung,uji,stok,nf,rp,hr,wk,u,rakit,susun,terakhir,temuan,syarat,susunBerkas,meter,HAK,PERAN,jamSesi,teksSesi,kartuSah,nikWajar};
+export{kePemilik,NILAI,performa,KELAS,kelasAlat,tetap,kunciOp,cariOp,kerjaOp,cekOp,JENIS,TINGKAT,JENJANG,TAHAP,tahapAwal,eskalasi,sebab,titik,lampiran,platRapi,ringkasHari,pad,iso,hari,plus,r1,jml,norma,hitung,uji,stok,nf,rp,hr,wk,u,rakit,susun,terakhir,temuan,syarat,susunBerkas,meter,HAK,PERAN,jamSesi,teksSesi,kartuSah,nikWajar};
