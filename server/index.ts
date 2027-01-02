@@ -1,17 +1,17 @@
 // @ts-nocheck
 import postgres from "npm:postgres@3.4.5";
 import webpush from "npm:web-push@3.6.7";
-import { rakit, susun, temuan, syarat, susunBerkas, stok, norma, hitung, hari, plus, r1, nf, hr, u, meter, HAK, jamSesi, teksSesi, kartuSah, nikWajar } from "./mesin.js";
+import { rakit, susun, temuan, syarat, susunBerkas, stok, norma, hitung, hari, plus, r1, nf, hr, u, meter, HAK, jamSesi, teksSesi, kartuSah, nikWajar, tetap, cariOp, kerjaOp, cekOp, JENIS, TINGKAT, JENJANG, TAHAP, tahapAwal, eskalasi, platRapi, ringkasHari } from "./mesin.js";
 
-import { bukuExcel } from "./excel.js";
+import { bukuEos, bukuExcel } from "./excel.js";
 import { masa } from "./langganan.js";
-import { kelola } from "./kelola.js";
+import { cekLogo, kelola } from "./kelola.js";
 import { DAFTAR, jalankan, jawabMcp } from "./asisten.js";
 
 const env = (k) => Deno.env.get(k);
 const sql = postgres(env("SUPABASE_DB_URL"), { prepare: false, max: 3, idle_timeout: 20 });
 const kepala = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "content-type", "Access-Control-Allow-Methods": "POST, OPTIONS", "Cache-Control": "no-store" };
-const jawab = (b, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...kepala, "Content-Type": "application/json" } });
+const jawab = (b, s = 200) => new Response(JSON.stringify({ ...b, kini: Date.now() }), { status: s, headers: { ...kepala, "Content-Type": "application/json" } });
 class Tolak extends Error { constructor(p, s = 400, x = {}) { super(p); this.s = s; this.x = x; } }
 const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
 const acak = (n) => hex(crypto.getRandomValues(new Uint8Array(n)));
@@ -58,17 +58,21 @@ async function ketHabis(p) {
 /* ---- aturan isi tiap catatan: n angka, t teks, d tanggal, b ya/tidak ---- */
 const BENTUK = {
   isi: { alat: "t", liter: "n", hm: "n", kupon: "t?", penuh: "b", operator: "t?", kartu: "t?", tanpaKartu: "t?", cocok: "b" },
-  lap: { alat: "t", tgl: "d", hm: "n", jam: "n", rusak: "b", ket: "t?", operator: "t", sesi: "s" },
-  masuk: { proyek: "t", ajuan: "t?", pemasok: "t", nodo: "t", surat: "n", liter: "n" },
+  lap: { alat: "t", tgl: "d", hm: "n", jam: "n", rusak: "b", ket: "t?", operator: "t", sesi: "s", dari: "j?", sampai: "j?", masalah: "t?" },
+  masuk: { proyek: "t", ajuan: "t?", pemasok: "t", nodo: "t", surat: "n", liter: "n", plat: "t", platDatang: "t?" },
   opname: { proyek: "t", liter: "n" },
-  minta: { alat: "t", tgl: "d", jenis: "t", jam: "n", liter: "n", alasan: "t" },
+  minta: { alat: "t", tgl: "d", jenis: "t", jam: "n", liter: "n", alasan: "t", dari: "t?", op: "t?", hmDari: "n", jamAwal: "n" },
   klar: { proyek: "t", kunci: "t", penjelasan: "t" },
   ajuan: { proyek: "t", liter: "n", hari: "n", rencana: "t" },
   putusan: { status: "t", jam: "n", liter: "n", catatan: "t?" },
   batal: { alasan: "t" },
-  alat: { nama: "t", jenis: "t", proyek: "t", satuan: "t", kapasitas: "n", operator: "t?", lph: "n", std: "n", hmAwal: "n", saldoAwal: "n", aktif: "b", meter: "t?", tipe: "t?", seri: "t" },
-  operator: { nama: "t", nik: "t?", izin: "b", proyek: "t", alat: "l", aktif: "b", ganti: "b" },
-  setelan: { harga: "n", toleransi: "n", tolStok: "n", foto: "b" },
+  alat: { nama: "t", jenis: "t", proyek: "t", satuan: "t", kapasitas: "n", operator: "t?", lph: "n", std: "n", hmAwal: "n", saldoAwal: "n", aktif: "b", meter: "t?", tipe: "t?", seri: "t", alasan: "t?" },
+  operator: { nama: "t", nik: "t?", izin: "b", proyek: "t", alat: "l", aktif: "b", ganti: "b", alasan: "t?" },
+  setelan: { harga: "n", toleransi: "n", tolStok: "n", foto: "b", naikP: "n", naikB: "n", alasan: "t?" },
+  masalah: { proyek: "t", jenis: "t", tingkat: "t", alat: "l", tgl: "d", dari: "j?", sampai: "j?", uraian: "t" },
+  tanggap: { masalah: "t", aksi: "t", isi: "t", penyebab: "t?", pj: "t?", sampai: "j?" },
+  eos: { proyek: "t", tgl: "d", alasan: "t?" },
+  eosok: { catatan: "t?" },
 };
 function saring(kol, x) {
   const o = {};
@@ -78,12 +82,13 @@ function saring(kol, x) {
     else if (j === "s") o[k] = (Array.isArray(v) ? v : []).slice(0, 10).map((p) => [String(p?.[0] ?? "").slice(0, 5), String(p?.[1] ?? "").slice(0, 5)]);
     else if (j === "b") o[k] = v === true;
     else if (j === "n") { const n = Number(v ?? 0); if (!Number.isFinite(n) || n < 0 || n > 1e7) throw new Tolak("Ada angka yang tidak wajar."); o[k] = Math.round(n * 100) / 100; }
+    else if (j === "j?") { const s = String(v ?? "").trim(); if (s && !/^([01]\d|2[0-3]):[0-5]\d$/.test(s)) throw new Tolak("Jam tidak dikenali."); o[k] = s; }
     else if (j === "d") { if (!/^\d{4}-\d\d-\d\d$/.test(v || "")) throw new Tolak("Tanggal tidak dikenali."); o[k] = v; }
     else { const s = String(v ?? "").trim().slice(0, 600); if (!s && !j.endsWith("?")) throw new Tolak("Ada isian yang masih kosong."); o[k] = s; }
   }
   return o;
 }
-const KOL = ["setelan", "alat", "isi", "lap", "minta", "putusan", "masuk", "opname", "batal", "klar", "ajuan", "log", "operator"];
+const KOL = ["setelan", "alat", "isi", "lap", "minta", "putusan", "masuk", "opname", "batal", "klar", "ajuan", "log", "operator", "masalah", "tanggap", "naik", "eos", "eosok", "logo"];
 async function muat(q, us) {
   const raw = Object.fromEntries(KOL.map((k) => [k, {}]));
   for (const r of await q`select kol,id,isi from data where usaha=${us} and kol<>'log'`) raw[r.kol][r.id] = r.isi;
@@ -98,8 +103,24 @@ function bacaFoto(b64) {
   if (b.length > 1500000 || b[0] !== 0xff || b[1] !== 0xd8) throw new Tolak("Foto terlalu besar atau rusak.");
   return b;
 }
+function bacaPdf(b64) {
+  const m = /^data:application\/pdf;base64,([A-Za-z0-9+/=]+)$/.exec(b64 || "");
+  if (!m) throw new Tolak("Berkas tidak dikenali. Pakai foto atau PDF.");
+  const b = Uint8Array.from(atob(m[1]), (c) => c.charCodeAt(0));
+  if (b.length > 3000000) throw new Tolak("PDF paling besar 3 MB."); if (String.fromCharCode(...b.slice(0, 5)) !== "%PDF-") throw new Tolak("PDF ini rusak.");
+  return b;
+}
+// Satu lampiran: foto dari kamera atau PDF, dengan cap waktu dan lokasi dari HP yang dicocokkan dengan jam server.
+function bacaBukti(d, c, acuan, pdf) {
+  const jp = String(d).startsWith("data:application/pdf"); if (jp && !pdf) throw new Tolak("Bagian ini harus foto langsung, bukan PDF.");
+  const o = { b: jp ? bacaPdf(d) : bacaFoto(d), id: acak(16) + (jp ? ".pdf" : "") }; if (jp || !c) return o;
+  const at = Number(c.at) || 0, l = Array.isArray(c.lok) && c.lok.length === 3 && c.lok.every((n) => Number.isFinite(n)) ? c.lok : null;
+  o.c = { at, lg: c.lg === true, ls: c.ls === true, ...(l && Math.abs(l[0]) <= 90 && Math.abs(l[1]) <= 180 ? { lok: [Math.round(l[0] * 1e5) / 1e5, Math.round(l[1] * 1e5) / 1e5, Math.round(l[2])] } : {}), ...(Math.abs(acuan - at) > 18e5 ? { basi: true } : {}) };
+  return o;
+}
+const SLOT = { kendaraan: false, sebab: true, tambahan: true };
 async function simpanFoto(us, id, b) {
-  const r = await fetch(`${env("SUPABASE_URL")}/storage/v1/object/foto/${us}/${id}.jpg`, { method: "POST", headers: { Authorization: `Bearer ${env("SUPABASE_SERVICE_ROLE_KEY")}`, apikey: env("SUPABASE_SERVICE_ROLE_KEY"), "Content-Type": "image/jpeg" }, body: b });
+  const r = await fetch(`${env("SUPABASE_URL")}/storage/v1/object/foto/${us}/${id}${id.endsWith(".pdf") ? "" : ".jpg"}`, { method: "POST", headers: { Authorization: `Bearer ${env("SUPABASE_SERVICE_ROLE_KEY")}`, apikey: env("SUPABASE_SERVICE_ROLE_KEY"), "Content-Type": id.endsWith(".pdf") ? "application/pdf" : "image/jpeg" }, body: b });
   if (!r.ok) { console.error("foto", r.status, await r.text()); throw new Tolak("Foto gagal disimpan. Coba lagi.", 503); }
 }
 
@@ -111,25 +132,31 @@ async function simpan(p, it) {
   // Catatan tanpa sinyal memakai jam HP, paling lama 3 hari ke belakang.
   let at = kini;
   if (luring) { at = Math.min(kini, Number(it.at) || kini); if (at < kini - 3 * 864e5) throw new Tolak("Catatan lebih dari 3 hari. Laporkan ke pimpinan."); }
-  const bita = it.foto ? bacaFoto(it.foto) : null, foto = bita ? acak(16) : "";
+  const utama = it.foto ? bacaBukti(it.foto, it.cap, at, ["masuk", "klar", "ajuan", "minta", "masalah", "tanggap"].includes(kol)) : null, foto = utama?.id || "";
+  const lain = (Array.isArray(it.bukti) ? it.bukti : []).slice(0, 4).filter((b) => b && Object.hasOwn(SLOT, b.k) && b.d).map((b) => ({ k: b.k, ...bacaBukti(b.d, b.c, at, SLOT[b.k]) })), ada2 = (k) => lain.some((b) => b.k === k);
   let kabar = null;
   await sql.begin(async (q) => {
     await q`select pg_advisory_xact_lock(7001,hashtext(${p.usaha}))`;
     const [ada] = await q`select isi from data where usaha=${p.usaha} and kol=${kol} and id=${it.id}`;
+    if (foto.endsWith(".pdf") && ["alat", "operator"].includes(kol)) throw new Tolak("Bagian ini harus foto.");
     if (ada && !["alat", "setelan", "operator"].includes(kol)) { if (ada.isi.uid === p.id) return; throw new Tolak("Catatan ini sudah ada."); }
     const raw = await muat(q, p.usaha), D = rakit(raw), t = hari(at);
-    const cap = { uid: p.id, petugas: p.nama, at, ...(foto ? { foto } : {}), ...(luring && kini - at > 6e5 ? { terima: kini } : {}) };
+    const cap = { uid: p.id, petugas: p.nama, at, v: 2, ...(foto ? { foto } : {}), ...(utama?.c ? { cap: utama.c } : {}), ...(lain.length ? { bukti: lain.map(({ k, id, c }) => ({ k, id, ...(c ? { c } : {}) })) } : {}), ...(luring && kini - at > 6e5 ? { terima: kini } : {}) };
     const alat = () => { const a = D.alat.find((a) => a.id === x.alat); if (!a || a.aktif === false) throw new Tolak("Alat tidak ditemukan atau tidak aktif."); return a; };
     const proyek = () => { if (!D.set.proyek.includes(x.proyek)) throw new Tolak("Proyek tidak ditemukan."); return x.proyek; };
     const wajibFoto = () => { if (D.set.foto && !foto && !it.tanpaFoto) throw new Tolak("Foto wajib dilampirkan."); };
     let d;
     if (kol === "isi") {
-      const a = alat(); wajibFoto();
+      const a = alat(); if (!foto && !it.tanpaFoto) throw new Tolak("Ambil dulu foto saat pengisian.");
       const { kartu, tanpaKartu, cocok, ...y } = x;
       if (!cocok) throw new Tolak("Cocokkan dulu alat di depan Anda dengan foto yang terdaftar."); let op = null, tk = "";
       if (kartu) { op = D.operator.find((o) => o.kode === kartu && kartuSah(o) && o.alat.includes(a.id)); if (!op && !luring) throw new Tolak("Kartu ini tidak berlaku untuk alat tersebut."); if (!op) tk = "kartu tidak berlaku"; }
       else { if (!tanpaKartu) throw new Tolak("Pindai kartu operator, atau pilih alasan tanpa kartu."); tk = tanpaKartu; }
       if (!op && !x.operator) throw new Tolak("Isi nama operatornya.");
+      // Satu operator hanya bisa menjalankan satu alat. Jalur tanpa kartu ikut diperiksa lewat namanya.
+      const orangnya = op || cariOp(D, x.operator) || { nama: x.operator }, cek = cekOp(D, orangnya, a, t), lain2 = cek.kunci && D.alat.find((z) => z.id === cek.kunci)?.nama;
+      if (cek.kunci && !luring) throw new Tolak(`${orangnya.nama} masih memegang ${lain2} hari ini. Ajukan izin pindah alat dulu.`);
+      if (!cek.kunci && !x.kupon && x.liter > cek.sisa && !luring) throw new Tolak(`Sisa jam ${orangnya.nama} hanya cukup untuk ${nf(cek.sisa)} L di alat ini.`);
       if (a.meter === "rusak") y.hm = meter(D, a);
       if (!x.liter) throw new Tolak("Isi jumlah liternya.");
       const h = hitung(a, D, t).at(-1), k = x.kupon ? h?.kupon.find((k) => k.id === x.kupon) : null, sk = stok(D, a.proyek).buku;
@@ -140,7 +167,7 @@ async function simpan(p, it) {
         if (y.hm < meter(D, a)) throw new Tolak(`Meter tidak boleh mundur dari ${nf(meter(D, a))}.`);
       }
       if (a.kapasitas && x.liter > a.kapasitas) throw new Tolak(`Kapasitas tangki alat ini hanya ${nf(a.kapasitas)} L.`);
-      d = { ...y, operator: op ? op.nama : x.operator, ...(op ? { kartu: op.id } : {}), ...(tk ? { tanpaKartu: tk } : {}), kupon: k ? x.kupon : "", proyek: a.proyek, tgl: t, ...(lewat ? { lewat } : {}) };
+      d = { ...y, operator: op ? op.nama : x.operator, ...(op ? { kartu: op.id } : orangnya.id ? { opId: orangnya.id } : {}), ...(cek.kunci ? { opGanda: cek.kunci } : {}), ...(tk ? { tanpaKartu: tk } : {}), kupon: k ? x.kupon : "", proyek: a.proyek, tgl: t, ...(lewat ? { lewat } : {}) };
     } else if (kol === "lap") {
       const a = alat(); wajibFoto();
       const L = D.lap.filter((l) => l.alat === a.id).sort((m, n) => (m.tgl < n.tgl ? -1 : 1)).at(-1), awal = L ? +L.hm : +a.hmAwal, min = L ? plus(L.tgl, 1) : a.mulai;
@@ -149,22 +176,42 @@ async function simpan(p, it) {
       const jam = r1(pakaiSesi ? js.jam : x.rusak ? x.jam : x.hm - awal), n = Math.round((Date.parse(x.tgl) - Date.parse(min)) / 864e5) + 1;
       if (jam < 0) throw new Tolak(`Meter lebih kecil dari angka awal ${nf(awal)}.`);
       if (u(a) === "jam" && jam > 24 * n) throw new Tolak("Jam kerja tidak masuk akal, periksa angka meternya.");
-      if (jam < norma(a, x.tgl).std && !x.ket) throw new Tolak("Pilih alasan kenapa kurang dari standar.");
+      if (jam < norma(a, x.tgl).std) {
+        if (!x.ket) throw new Tolak("Pilih alasan kenapa kurang dari standar.");
+        if (x.ket !== "Libur") {
+          const m = x.masalah ? D.masalah.find((m) => m.id === x.masalah && m.proyek === a.proyek) : null; if (x.masalah && !m) throw new Tolak("Kejadian itu tidak ditemukan.");
+          if (!x.dari || !x.sampai) throw new Tolak("Isi dari jam berapa sampai jam berapa."); if (x.dari === x.sampai) throw new Tolak("Jam mulai dan selesai tidak boleh sama.");
+          if (!m && !ada2("sebab") && !it.tanpaFoto) throw new Tolak("Lampirkan bukti kenapa jam kerjanya kurang.");
+        } else { x.dari = x.sampai = ""; }
+      } else { x.dari = x.sampai = x.masalah = ""; }
       d = { ...x, jam, hm: x.rusak ? r1(awal + jam) : x.hm, sesi: pakaiSesi ? x.sesi : [], proyek: a.proyek };
       kabar = { ke: "logistik", judul: "Salinan laporan kerja", isi: `${a.nama}, ${hr(x.tgl)}: ${nf(jam)} ${u(a)}${pakaiSesi && x.sesi.length ? " (" + teksSesi(x.sesi) + ")" : ""}. Dicatat ${p.nama}` };
     } else if (kol === "masuk") {
-      proyek(); wajibFoto(); if (!x.liter) throw new Tolak("Isi liter yang diterima.");
+      proyek(); if (!x.liter) throw new Tolak("Isi liter yang diterima.");
+      if (!it.tanpaFoto && !foto) throw new Tolak("Lampirkan surat jalannya."); if (!it.tanpaFoto && !ada2("kendaraan")) throw new Tolak("Ambil foto kendaraan dengan plat yang terlihat.");
+      x.plat = platRapi(x.plat); x.platDatang = platRapi(x.platDatang); if (!x.plat) throw new Tolak("Isi nomor plat di surat jalan."); if (x.platDatang === x.plat) x.platDatang = "";
       if (x.ajuan) { const j = D.ajuan.find((j) => j.id === x.ajuan); if (j?.putus?.status !== "setuju" || D.masuk.some((m) => m.ajuan === x.ajuan)) throw new Tolak("Pengajuan itu belum disetujui atau sudah diterima."); }
       d = { ...x, tgl: t };
     } else if (kol === "opname") { proyek(); wajibFoto(); d = { ...x, tgl: t }; }
     else if (kol === "minta") {
       const a = alat(), l = x.jenis === "lembur";
+      if (x.jenis === "pindah") {
+        const o = D.operator.find((o) => o.id === x.op); if (!o || !kartuSah(o) || !o.alat.includes(a.id)) throw new Tolak("Kartu operator ini tidak berlaku untuk alat tujuan.");
+        const k = kerjaOp(D, o, t), A = D.alat.find((z) => z.id === k.aktif); if (!A || A.id === a.id) throw new Tolak(`${o.nama} tidak sedang memegang alat lain hari ini.`);
+        if (D.minta.some((m) => m.jenis === "pindah" && m.op === o.id && m.tgl === t && !m.putus)) throw new Tolak("Permintaan pindah sebelumnya belum diputuskan.");
+        const L = D.lap.filter((l) => l.alat === A.id).sort((m, n) => (m.tgl < n.tgl ? -1 : 1)).at(-1), awal = L ? +L.hm : +A.hmAwal, n = norma(A, t), rs = A.meter === "rusak" || u(A) === "km";
+        if (!rs && x.hmDari < meter(D, A)) throw new Tolak(`Meter ${A.nama} tidak boleh mundur dari ${nf(meter(D, A))}.`);
+        const jamAwal = r1(rs ? x.jamAwal : x.hmDari - awal), pakai = r1(k.pakai + jamAwal), sisa = r1(Math.max(0, n.std - pakai)); if (jamAwal > 24) throw new Tolak("Jam kerja tidak masuk akal, periksa angka meternya.");
+        if (!sisa) throw new Tolak(`Jam kerja ${o.nama} hari ini sudah habis.`); if (!x.jam || x.jam > sisa) throw new Tolak(`Sisa jam ${o.nama} hari ini ${nf(sisa)} jam.`);
+        d = { ...x, tgl: t, liter: 0, dari: A.id, operator: o.nama, jamAwal, pakai, proyek: a.proyek };
+        kabar = { ke: "setuju", judul: "Operator pindah alat", isi: `${o.nama}, ${A.nama} ke ${a.nama}, ${nf(x.jam)} jam. ${x.alasan}` };
+      } else {
       if (!l && x.jenis !== "tambahan") throw new Tolak("Jenis permintaan tidak dikenali.");
       if (!(l ? x.jam : x.liter)) throw new Tolak("Isi jumlah yang diminta.");
       if (l && u(a) === "jam" && x.jam > 16) throw new Tolak("Lembur paling banyak 16 jam.");
       if (x.tgl < plus(t, -3) || x.tgl > plus(t, 1)) throw new Tolak("Tanggal paling lama 3 hari lalu.");
-      d = { ...x, jam: l ? x.jam : 0, liter: l ? 0 : x.liter, proyek: a.proyek };
-      kabar = { ke: "setuju", judul: l ? "Permintaan lembur" : "Permintaan tambahan solar", isi: `${a.nama}, ${l ? nf(x.jam) + " " + u(a) : nf(x.liter) + " L"}. ${x.alasan}` };
+      d = { alat: x.alat, tgl: x.tgl, jenis: x.jenis, alasan: x.alasan, jam: l ? x.jam : 0, liter: l ? 0 : x.liter, proyek: a.proyek };
+      kabar = { ke: "setuju", judul: l ? "Permintaan lembur" : "Permintaan tambahan solar", isi: `${a.nama}, ${l ? nf(x.jam) + " " + u(a) : nf(x.liter) + " L"}. ${x.alasan}` }; }
     } else if (kol === "klar") {
       const pr = proyek(), T = temuan(D, pr, susun(D, pr, t)).find((c) => c.k && c.k === x.kunci);
       if (!T || T.st === "tunggu") throw new Tolak("Temuan ini sudah selesai atau sedang menunggu keputusan.");
@@ -181,7 +228,11 @@ async function simpan(p, it) {
       if (!["setuju", "tolak"].includes(x.status)) throw new Tolak("Pilih keputusan.");
       if (r.uid === p.id && p.peran !== "pemilik") throw new Tolak("Tidak bisa memutuskan permintaan sendiri.");
       if (x.status === "tolak" && !x.catatan) throw new Tolak("Tulis alasan penolakan di catatan.");
-      if (x.status === "setuju" && !r.kunci && !r.pid && !(r.jenis === "lembur" ? x.jam : x.liter)) throw new Tolak("Isi jumlah yang disetujui.");
+      if (x.status === "setuju" && !r.kunci && !r.pid) {
+        const q = ["lembur", "pindah"].includes(r.jenis) ? "jam" : "liter"; if (!x[q]) throw new Tolak("Isi jumlah yang disetujui.");
+        if (r.jenis === "pindah" && x.jam > r.jam) throw new Tolak(`Paling banyak ${nf(r.jam)} jam, sesuai sisa jam kerjanya.`);
+        if (x[q] !== r[q] && !x.catatan) throw new Tolak("Jumlahnya diubah. Tulis alasannya di catatan.");
+      }
       d = { ...x, oleh: p.nama }; kabar = { ke: r.uid, judul: x.status === "setuju" ? "Disetujui" : "Ditolak", isi: (r.pid ? `Kartu operator ${r.nama}` : r.judul || r.alasan || r.rencana || "").slice(0, 120) };
     } else if (kol === "batal") {
       const [k, i] = it.id.split("."); if (!["isi", "lap", "masuk", "opname"].includes(k) || !raw[k][i]) throw new Tolak("Catatan tidak ditemukan.");
@@ -189,6 +240,7 @@ async function simpan(p, it) {
       d = { ...x, oleh: p.nama };
     } else if (kol === "alat") {
       if (ada && p.peran !== "pemilik") throw new Tolak("Hanya pemilik yang bisa mengubah data alat.", 403);
+      if (ada && !x.alasan) throw new Tolak("Tulis alasan perubahannya."); const alasan = x.alasan; delete x.alasan;
       proyek(); if (D.alat.some((a) => a.id !== it.id && a.seri && a.seri.toLowerCase() === x.seri.toLowerCase())) throw new Tolak("Nomor seri atau plat ini sudah terdaftar di alat lain.");
       if (!foto && !raw.alat[it.id]?.foto) throw new Tolak("Foto alat wajib dilampirkan.");
       if (!x.lph || !x.std) throw new Tolak("Acuan dan standar harus lebih dari 0.");
@@ -196,10 +248,11 @@ async function simpan(p, it) {
       const l = raw.alat[it.id], { lph, std, ...z } = x, n = { mulai: t, lph, std };
       let N = l ? l.norma : [n]; if (l) { const s = norma(l, t); if (s.lph !== lph || s.std !== std) N = [...N.filter((y) => y.mulai !== t), n]; }
       d = { ...z, ...(l?.foto ? { foto: l.foto } : {}), norma: N, mulai: l?.mulai || t, hmAwal: l ? l.hmAwal : x.hmAwal, saldoAwal: l ? l.saldoAwal : x.saldoAwal, satuan: l ? l.satuan : x.satuan === "km" ? "km" : "jam", aktif: l ? x.aktif : true };
-      await tulis(q, p.usaha, "log", acak(8), { ...cap, proyek: x.proyek, teks: `Data alat ${x.nama}: acuan ${lph}, standar ${std}, kapasitas ${x.kapasitas} L, ${d.aktif ? "aktif" : "tidak aktif"}` });
+      await tulis(q, p.usaha, "log", acak(8), { ...cap, ...(ada ? { alasan } : {}), proyek: x.proyek, teks: `Data alat ${x.nama}: acuan ${lph}, standar ${std}, kapasitas ${x.kapasitas} L, ${d.aktif ? "aktif" : "tidak aktif"}` });
     } else if (kol === "operator") {
       proyek(); const l = raw.operator[it.id]; if (!x.alat.length || x.alat.some((i) => !raw.alat[i])) throw new Tolak("Pilih alat yang dipegang operator ini.");
-      const { ganti, nik, izin, ...z } = x, kode = l && !ganti ? l.kode : acak(16);
+      if (l && !x.alasan) throw new Tolak("Tulis alasan perubahannya.");
+      const { ganti, nik, izin, alasan, ...z } = x, kode = l && !ganti ? l.kode : acak(16);
       if (x.alat.some((i) => raw.alat[i].aktif === false || raw.alat[i].proyek !== x.proyek)) throw new Tolak("Alat itu tidak aktif di proyek ini.");
       let id = l ? { nikh: l.nikh, akhir: l.akhir } : null;
       if (nik || !l) {
@@ -213,15 +266,39 @@ async function simpan(p, it) {
       d = { ...z, ...id, versi, aktif: l ? x.aktif : true, kode, sidik: await sha(kode), ktp: foto || l.ktp };
       cap.foto = undefined;
       if (ubah && d.aktif) { if (p.peran === "pemilik") await tulis(q, p.usaha, "putusan", `${it.id}-${versi}`, { ...cap, status: "setuju", jam: 0, liter: 0, catatan: "", oleh: p.nama }); else kabar = { ke: "setuju", judul: "Kartu operator baru", isi: `${x.nama}, ${x.alat.map((i) => raw.alat[i].nama).join(", ")}` }; }
-      await tulis(q, p.usaha, "log", acak(8), { ...cap, proyek: x.proyek, teks: `Kartu operator ${x.nama}: ${x.alat.map((i) => raw.alat[i].nama).join(", ")}${d.aktif ? "" : ", dimatikan"}${ganti ? ", kartu lama diganti" : ""}` });
+      await tulis(q, p.usaha, "log", acak(8), { ...cap, ...(l ? { alasan } : {}), proyek: x.proyek, teks: `Kartu operator ${x.nama}: ${x.alat.map((i) => raw.alat[i].nama).join(", ")}${d.aktif ? "" : ", dimatikan"}${ganti ? ", kartu lama diganti" : ""}` });
     } else if (kol === "setelan") {
       const pr = [...new Set((Array.isArray(it.isi?.proyek) ? it.isi.proyek : []).map((s) => String(s).trim().slice(0, 80)).filter(Boolean))].slice(0, 50);
       if (!pr.length) throw new Tolak("Tulis minimal satu proyek.");
       const h = D.set.proyek.find((y) => !pr.includes(y) && D.alat.some((a) => a.proyek === y)); if (h) throw new Tolak(`“${h}” masih punya alat. Pindahkan alatnya dulu.`);
-      it.id = "umum"; d = { ...x, proyek: pr };
-      await tulis(q, p.usaha, "log", acak(8), { ...cap, proyek: "", teks: `Pengaturan: harga ${x.harga}, batas di atas acuan ${x.toleransi}%, batas selisih ${x.tolStok} L, foto ${x.foto ? "wajib" : "tidak wajib"}` });
+      const lama = raw.setelan.umum; if (lama && !x.alasan) throw new Tolak("Tulis alasan perubahannya."); const { alasan, ...z } = x; z.naikP = Math.min(24, z.naikP || 2); z.naikB = Math.min(168, z.naikB || 24);
+      it.id = "umum"; d = { ...z, proyek: pr };
+      await tulis(q, p.usaha, "log", acak(8), { ...cap, ...(lama ? { alasan } : {}), proyek: "", teks: `Pengaturan: harga ${x.harga}, batas di atas acuan ${x.toleransi}%, batas selisih ${x.tolStok} L, foto ${x.foto ? "wajib" : "tidak wajib"}, masalah naik setelah ${z.naikP} jam kalau penting dan ${z.naikB} jam kalau biasa` });
+    } else if (kol === "masalah") {
+      proyek(); if (!JENIS.includes(x.jenis) || !Object.hasOwn(TINGKAT, x.tingkat)) throw new Tolak("Pilih jenis dan tingkatnya.");
+      if (x.alat.some((i) => raw.alat[i]?.proyek !== x.proyek)) throw new Tolak("Alat itu bukan di proyek ini."); if (x.tgl > t || x.tgl < plus(t, -3)) throw new Tolak("Tanggal paling lama 3 hari lalu.");
+      if (x.uraian.length < 5) throw new Tolak("Ceritakan kejadiannya lebih jelas."); if (!foto && x.tingkat !== "darurat" && !it.tanpaFoto) throw new Tolak("Lampirkan foto atau PDF sebagai bukti.");
+      const lv = tahapAwal(x.tingkat, p.peran); d = { ...x, lv }; if (x.tingkat !== "catatan") kabar = { ke: "tahap", lv, judul: `${x.tingkat === "darurat" ? "DARURAT: " : "Masalah baru: "}${x.jenis}`, isi: x.uraian.slice(0, 140) };
+    } else if (kol === "tanggap") {
+      const m = D.masalah.find((m) => m.id === x.masalah); if (!m) throw new Tolak("Masalah tidak ditemukan."); const e = eskalasi(m, D.set, at), th = TAHAP[p.peran];
+      if (e.tutup) throw new Tolak("Masalah ini sudah ditutup."); if (!["tangani", "naik", "catat", "tutup"].includes(x.aksi)) throw new Tolak("Pilih tindakannya.");
+      if (x.aksi === "tangani" && th < 1) throw new Tolak("Yang menangani adalah pengawas, penyetuju, atau pemilik."); if (x.aksi === "naik" && e.lv >= 3) throw new Tolak("Masalah ini sudah di tangan pemilik.");
+      if (x.aksi === "tutup") {
+        if (m.tingkat === "catatan") { if (!x.sampai) throw new Tolak("Isi jam selesainya."); if (m.uid !== p.id && th < 1) throw new Tolak("Hanya pelapor atau pengawas yang bisa menyelesaikan.", 403); }
+        else { if (th < e.lv) throw new Tolak(`Hanya ${JENJANG[e.lv].toLowerCase()}${e.lv < 3 ? " atau atasannya" : ""} yang bisa menutup.`, 403); if (m.uid === p.id && p.peran !== "pemilik") throw new Tolak("Laporan sendiri harus ditutup orang lain."); if (x.penyebab.length < 5 || !x.pj) throw new Tolak("Isi penyebab dan penanggung jawabnya."); }
+      }
+      d = { ...x, tgl: t, proyek: m.proyek, ...(x.aksi === "naik" ? { lv: e.lv + 1 } : {}) };
+      kabar = x.aksi === "naik" ? { ke: "tahap", lv: e.lv + 1, judul: `Masalah dinaikkan: ${m.jenis}`, isi: x.isi.slice(0, 140) } : { ke: m.uid, judul: { tangani: "Masalah sedang ditangani", catat: "Kabar masalah", tutup: "Masalah selesai" }[x.aksi], isi: x.isi.slice(0, 140) };
+    } else if (kol === "eos") {
+      const pr = proyek(); if (x.tgl > t) throw new Tolak("Tanggalnya belum lewat."); const L = D.eos.filter((e) => e.proyek === pr && e.tgl === x.tgl), R = ringkasHari(D, pr, x.tgl);
+      if (!R.alat.length) throw new Tolak("Belum ada alat di tanggal itu."); if (R.belumLapor.length) throw new Tolak(`Belum lapor jam kerja: ${R.belumLapor.join(", ")}.`); delete R.belumLapor;
+      if (L.length) { if (tetap(L[0].hasil) === tetap(R)) throw new Tolak("Data tanggal ini sudah terkirim dan tidak ada perubahan."); if (!x.alasan) throw new Tolak("Tanggal ini sudah pernah dikirim. Tulis kenapa dikirim ulang."); }
+      d = { proyek: pr, tgl: x.tgl, alasan: x.alasan, versi: L.length + 1, hasil: R }; kabar = { ke: "setuju", judul: "Data harian siap diinput ke EOS", isi: `${pr}, ${hr(x.tgl)}${L.length ? `, kiriman ke-${L.length + 1}` : ""}` };
+    } else if (kol === "eosok") {
+      const e = D.eos.find((e) => e.id === it.id); if (!e) throw new Tolak("Kiriman tidak ditemukan."); if (!bolehExcel(p)) throw new Tolak("Akun ini tidak menginput EOS.", 403);
+      d = { ...x, proyek: e.proyek }; kabar = { ke: e.uid, judul: "Sudah masuk EOS", isi: `${e.proyek}, ${hr(e.tgl)}` };
     }
-    if (bita) await simpanFoto(p.usaha, foto, bita); // hanya setelah semua pemeriksaan lolos
+    for (const f of [utama, ...lain]) if (f) await simpanFoto(p.usaha, f.id, f.b); // hanya setelah semua pemeriksaan lolos
     const { foto: fc, ...c2 } = cap;
     await tulis(q, p.usaha, kol, it.id, { ...d, ...c2, ...(fc ? { foto: fc } : {}) });
   });
@@ -235,13 +312,31 @@ async function vapid() {
   return k.vapid;
 }
 async function kirimKabar(us, k, kecuali) {
-  const L = k.ke === "logistik" ? await sql`select l.* from langganan l join pengguna p on p.id=l.pengguna where p.usaha=${us} and p.aktif and p.peran in('logistik','lapangan') and p.id<>${kecuali}` : k.ke === "setuju" ? await sql`select l.* from langganan l join pengguna p on p.id=l.pengguna where p.usaha=${us} and p.aktif and p.peran in('pemilik','penyetuju') and p.id<>${kecuali}` : await sql`select l.* from langganan l join pengguna p on p.id=l.pengguna where p.usaha=${us} and p.aktif and p.id=${k.ke} and p.id<>${kecuali}`;
+  const L = k.ke === "tahap" ? await sql`select l.* from langganan l join pengguna p on p.id=l.pengguna where p.usaha=${us} and p.aktif and p.peran = any(${k.lv >= 3 ? ["pemilik"] : k.lv === 2 ? ["penyetuju"] : ["pengawas", "lapangan"]}) and p.id<>${kecuali}` : k.ke === "logistik" ? await sql`select l.* from langganan l join pengguna p on p.id=l.pengguna where p.usaha=${us} and p.aktif and p.peran in('logistik','lapangan') and p.id<>${kecuali}` : k.ke === "setuju" ? await sql`select l.* from langganan l join pengguna p on p.id=l.pengguna where p.usaha=${us} and p.aktif and p.peran in('pemilik','penyetuju') and p.id<>${kecuali}` : await sql`select l.* from langganan l join pengguna p on p.id=l.pengguna where p.usaha=${us} and p.aktif and p.id=${k.ke} and p.id<>${kecuali}`;
   if (!L.length) return;
   const v = await vapid(); webpush.setVapidDetails("https://logistikproyek.github.io/", v.publicKey, v.privateKey);
   await Promise.all(L.map((l) => webpush.sendNotification({ endpoint: l.endpoint, keys: l.kunci }, JSON.stringify({ judul: k.judul, isi: k.isi }), { TTL: 86400, urgency: "high", timeout: 8000 }).catch(async (e) => { if ([404, 410].includes(e.statusCode)) await sql`delete from langganan where endpoint=${l.endpoint}`; else console.error("kabar", e.statusCode); })));
 }
 
+// Masalah yang melewati batas waktu naik sendiri. Dipanggil pengatur waktu basis data, dan ikut diperiksa saat ada yang memakai aplikasi.
+let terakhirDetak = 0;
+async function detak() {
+  if (Date.now() - terakhirDetak < 6e4) return 0; terakhirDetak = Date.now(); let n = 0;
+  const T = {}; for (const r of await sql`select d.usaha,d.kol,d.id,d.isi from data d join usaha u on u.id=d.usaha where not u.dihentikan and d.kol in('masalah','tanggap','setelan') and exists(select 1 from data m where m.usaha=d.usaha and m.kol='masalah' and m.isi->>'tingkat'<>'catatan')`) ((T[r.usaha] ??= { masalah: {}, tanggap: {}, setelan: {} })[r.kol])[r.id] = r.isi;
+  for (const [us, R] of Object.entries(T)) {
+    const D = rakit({ ...Object.fromEntries(KOL.map((k) => [k, {}])), ...R });
+    for (const m of D.masalah) { const e = eskalasi(m, D.set, Date.now()); if (e.tutup) continue;
+      for (const s of e.naik) { const [x] = await sql`insert into data(usaha,kol,id,isi) values(${us},'naik',${m.id + "-" + s.lv},${sql.json({ masalah: m.id, proyek: m.proyek, lv: s.lv, at: s.at, petugas: "Otomatis", uid: "" })}) on conflict do nothing returning id`;
+        if (x && Date.now() - s.at < 864e5) { n++; await kirimKabar(us, { ke: "tahap", lv: s.lv, judul: s.lv === 4 ? `Belum selesai lewat batas waktu: ${m.jenis}` : `Masalah naik ke ${JENJANG[s.lv]}: ${m.jenis}`, isi: m.uraian.slice(0, 140) }, "00000000-0000-0000-0000-000000000000").catch((e) => console.error(e)); } } }
+  }
+  return n;
+}
 const AKSI = {
+  async logo(b, p) {
+    if (p.peran !== "pemilik") throw new Tolak("Khusus pemilik.", 403);
+    await tulis(sql, p.usaha, "logo", "logo", { d: cekLogo(b.logo, Tolak), at: Date.now(), petugas: p.nama, uid: p.id }); await tulis(sql, p.usaha, "log", acak(8), { uid: p.id, petugas: p.nama, at: Date.now(), proyek: "", teks: "Logo perusahaan diganti" }); return { ok: true };
+  },
+  async detak() { return { ok: true, naik: await detak() }; },
   async masuk(b) {
     const salah = new Tolak("Kode perusahaan, nama, atau PIN salah.", 401);
     const p = lengkap((await sql`${AKUN()} where u.kode=${String(b.usaha || "").trim().toUpperCase()} and lower(p.nama)=lower(${String(b.nama || "").trim()}) and p.aktif`)[0]);
@@ -272,6 +367,7 @@ const AKSI = {
   },
   async langganan(b, p) { if (p.peran !== "pemilik") throw new Tolak("Khusus pemilik.", 403); return { ...(await ketHabis(p)), sisa: p.masa.sisa, aktif: p.masa.aktif }; },
   async tarik(b, p) {
+    if (Date.now() - terakhirDetak > 6e5) await detak().catch((e) => console.error("detak", e));
     const R = await sql`select kol,id,isi,urut from data where usaha=${p.usaha} and urut>${Number(b.sejak) || 0} order by urut limit 4000`;
     return { saya: orang(p), data: R.map((r) => { if (r.kol !== "operator") return [r.kol, r.id, r.isi]; const { kode: _, nikh: __, ktp, ...z } = r.isi; if (["pemilik", "penyetuju"].includes(p.peran)) z.ktp = ktp; return [r.kol, r.id, z]; }), sejak: Number(R.at(-1)?.urut ?? b.sejak ?? 0), lagi: R.length === 4000 };
   },
@@ -343,15 +439,15 @@ Deno.serve({ port: Number(env("PORT_UJI")) || 8000 }, async (req) => {
   if (mcp) { try { return await asisten(req, mcp[1]); } catch (e) { console.error(e); return jawab({ salah: "Server sedang bermasalah. Coba lagi." }, 500); } }
   if (req.method !== "POST") return jawab({ nama: "Logistik digital" });
   try {
-    const t = await req.text(); if (t.length > 2200000) throw new Tolak("Kiriman terlalu besar.", 413);
+    const t = await req.text(); if (t.length > 9000000) throw new Tolak("Kiriman terlalu besar.", 413);
     const b = JSON.parse(t);
     if (b.aksi === "foto") {
-      const p = await siapa(b.token); await jaga(p, b); if (!/^[0-9a-f]{32}$/.test(b.id || "")) throw new Tolak("Foto tidak ditemukan.", 404);
+      const p = await siapa(b.token); await jaga(p, b); if (!/^[0-9a-f]{32}(\.pdf)?$/.test(b.id || "")) throw new Tolak("Foto tidak ditemukan.", 404);
       const [k] = await sql`select isi->>'nama' nama,isi->>'proyek' proyek from data where usaha=${p.usaha} and kol='operator' and isi->>'ktp'=${b.id}`;
       if (k) { if (!["pemilik", "penyetuju"].includes(p.peran)) throw new Tolak("Foto KTP hanya untuk penyetuju.", 403); await tulis(sql, p.usaha, "log", acak(8), { uid: p.id, petugas: p.nama, at: Date.now(), proyek: k.proyek, teks: `Melihat foto KTP ${k.nama}` }); }
-      const r = await fetch(`${env("SUPABASE_URL")}/storage/v1/object/foto/${p.usaha}/${b.id}.jpg`, { headers: { Authorization: `Bearer ${env("SUPABASE_SERVICE_ROLE_KEY")}`, apikey: env("SUPABASE_SERVICE_ROLE_KEY") } });
+      const r = await fetch(`${env("SUPABASE_URL")}/storage/v1/object/foto/${p.usaha}/${b.id}${b.id.endsWith(".pdf") ? "" : ".jpg"}`, { headers: { Authorization: `Bearer ${env("SUPABASE_SERVICE_ROLE_KEY")}`, apikey: env("SUPABASE_SERVICE_ROLE_KEY") } });
       if (!r.ok) throw new Tolak("Foto tidak ditemukan.", 404);
-      return new Response(r.body, { headers: { ...kepala, "Content-Type": "image/jpeg" } });
+      return new Response(r.body, { headers: { ...kepala, "Content-Type": b.id.endsWith(".pdf") ? "application/pdf" : "image/jpeg" } });
     }
     if (b.aksi === "excel") {
       const p = await siapa(b.token); await jaga(p, b); if (!bolehExcel(p)) throw new Tolak("Akun ini tidak punya akses Excel. Pakai laporan PDF.", 403);
@@ -362,9 +458,15 @@ Deno.serve({ port: Number(env("PORT_UJI")) || 8000 }, async (req) => {
       await tulis(sql, p.usaha, "log", acak(8), { uid: p.id, petugas: p.nama, at: Date.now(), proyek: b.proyek, teks: `Mengunduh Excel ${b.dari} sampai ${b.sampai}` });
       return new Response(x, { headers: { ...kepala, "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" } });
     }
+    if (b.aksi === "eos_excel") {
+      const p = await siapa(b.token); await jaga(p, b); if (!bolehExcel(p)) throw new Tolak("Akun ini tidak punya akses Excel. Pakai PDF.", 403);
+      const [e] = await sql`select isi from data where usaha=${p.usaha} and kol='eos' and id=${String(b.id || "")}`; if (!e) throw new Tolak("Kiriman tidak ditemukan.", 404);
+      const x = await bukuEos(e.isi, p.nama); await tulis(sql, p.usaha, "log", acak(8), { uid: p.id, petugas: p.nama, at: Date.now(), proyek: e.isi.proyek, teks: `Mengunduh data EOS ${e.isi.tgl} kiriman ke-${e.isi.versi}` });
+      return new Response(x, { headers: { ...kepala, "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" } });
+    }
     if (String(b.aksi).startsWith("k_")) return jawab(await KELOLA(b));
     if (!Object.hasOwn(AKSI, b.aksi)) throw new Tolak("Permintaan tidak dikenali.");
-    const p = ["masuk", "awal"].includes(b.aksi) ? null : await siapa(b.token); if (p) await jaga(p, b);
+    const p = ["masuk", "awal", "detak"].includes(b.aksi) ? null : await siapa(b.token); if (p) await jaga(p, b);
     return jawab(await AKSI[b.aksi](b, p));
   } catch (e) {
     if (e instanceof Tolak) return jawab({ salah: e.message, ...e.x }, e.s);

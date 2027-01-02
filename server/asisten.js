@@ -1,5 +1,5 @@
 // Pintu baca untuk asisten AI (MCP lewat HTTP). Hanya membaca, tidak pernah mengirim foto atau data KTP.
-import { rakit, susun, temuan, stok, hari, plus, nf, rp, hr, wk, u, jml, norma } from "./mesin.js";
+import { rakit, susun, temuan, stok, hari, plus, nf, rp, hr, wk, u, jml, norma, sebab, eskalasi, titik, JENJANG, TINGKAT } from "./mesin.js";
 const TGL = { type: "string", pattern: "^\\d{4}-\\d\\d-\\d\\d$" }, PR = { type: "string", description: "Nama proyek. Kosongkan untuk semua proyek." };
 const alat = (name, title, description, properties, required = []) => ({ name, title, description, inputSchema: { type: "object", properties, required, additionalProperties: false }, annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false } });
 export const DAFTAR = [
@@ -7,6 +7,7 @@ export const DAFTAR = [
   alat("pemakaian_alat", "Pemakaian tiap alat", "Jumlah liter, jam kerja, dan liter per jam tiap alat pada satu rentang tanggal, dibandingkan dengan acuannya.", { proyek: PR, dari: { ...TGL, description: "YYYY-MM-DD" }, sampai: { ...TGL, description: "YYYY-MM-DD" } }, ["dari", "sampai"]),
   alat("menunggu_keputusan", "Menunggu keputusan", "Permintaan lembur, tambahan solar, stok, klarifikasi, dan kartu operator yang belum diputuskan. Keputusannya hanya bisa dibuat di aplikasi.", { proyek: PR }),
   alat("perlu_dicek", "Perlu dicek", "Selisih stok, kiriman kurang, alat boros, alat belum lapor, dan temuan lain yang belum selesai.", { proyek: PR }),
+  alat("masalah_dan_sebab", "Masalah dan sebab", "Masalah lapangan yang masih terbuka beserta jenjangnya, dan rekap sebab jam kerja hilang serta kejadian lain pada satu rentang tanggal. Pakai untuk pertanyaan kenapa sesuatu terjadi.", { proyek: PR, dari: { ...TGL, description: "YYYY-MM-DD. Kosong berarti 7 hari terakhir." }, sampai: { ...TGL, description: "YYYY-MM-DD. Kosong berarti hari ini." } }),
 ];
 class Salah extends Error {}
 export function jalankan(nama, a, raw) {
@@ -24,13 +25,18 @@ export function jalankan(nama, a, raw) {
       return `Tanggal ${d} sampai ${s}.\n` + baris(A.map(({ a: x, H, h, uj }) => { const r = H.filter((y) => y.tgl >= d), L = jml(r, (y) => y.masuk), J = jml(r, (y) => y.jam), liar = jml(r, (y) => y.liar); return `${x.nama}: ${nf(L)} L${D.set.harga ? ` (${rp(L * D.set.harga)})` : ""}, kerja ${nf(J)} ${u(x)}, acuan ${nf(h.n.lph, 2)} L per ${u(x)}, hasil uji tangki penuh ${uj ? nf(uj.lph, 2) + ` L per ${u(x)}` : "belum ada"}${liar ? `, ${nf(liar)} ${u(x)} tanpa izin lembur` : ""}`; }), "Belum ada alat aktif.");
     },
     menunggu_keputusan(p) {
-      const L = [...D.minta.filter((m) => m.proyek === p && !m.putus).map((m) => { const x = nm(m.alat), n = m.jenis === "lembur" ? m.jam * norma(x, m.tgl).lph : m.liter; return [m.at, `${m.jenis === "lembur" ? `Lembur ${x.nama} ${nf(m.jam)} ${u(x)}` : `Tambahan solar ${x.nama}`}, ${nf(n)} L${D.set.harga ? ` (${rp(n * D.set.harga)})` : ""}, untuk ${hr(m.tgl)}. Alasan: "${m.alasan}"`, m]; }),
+      const L = [...D.minta.filter((m) => m.proyek === p && !m.putus).map((m) => { const x = nm(m.alat), n = m.jenis === "tambahan" ? m.liter : m.jam * norma(x, m.tgl).lph; return [m.at, `${m.jenis === "pindah" ? `Operator ${m.operator} pindah dari ${nm(m.dari)?.nama} ke ${x.nama} ${nf(m.jam)} jam` : m.jenis === "lembur" ? `Lembur ${x.nama} ${nf(m.jam)} ${u(x)}` : `Tambahan solar ${x.nama}`}, ${nf(n)} L${D.set.harga ? ` (${rp(n * D.set.harga)})` : ""}, untuk ${hr(m.tgl)}. Alasan: "${m.alasan}"`, m]; }),
         ...D.ajuan.filter((m) => m.proyek === p && !m.putus).map((m) => [m.at, `Pengajuan stok ${nf(m.liter)} L, kebutuhan hitungan ${nf(m.berkas.butuh)} L. Rencana: "${m.rencana}"`, m]),
         ...D.klar.filter((m) => m.proyek === p && !m.putus).map((m) => [m.at, `Klarifikasi: ${m.judul}. Penjelasan: "${m.penjelasan}"`, m]),
         ...D.operator.filter((o) => o.proyek === p && o.aktif !== false && !o.putus).map((o) => [o.at, `Kartu operator ${o.nama} untuk ${o.alat.map((i) => nm(i)?.nama).join(", ")}`, o])].sort((x, y) => x[0] - y[0]);
       return baris(L.map(([at, s, m]) => `${s}. Diajukan ${m.petugas}, ${wk(at)}`), "Tidak ada yang menunggu keputusan.");
     },
     perlu_dicek(p) { return baris(temuan(D, p, susun(D, p, t)).map((x) => `${x.j}. ${x.n}${x.st === "tunggu" ? " (penjelasan menunggu keputusan)" : x.w ? "" : " (belum ada penjelasan yang diterima)"}`), "Tidak ada temuan."); },
+    masalah_dan_sebab(p) {
+      const s = a.sampai ? cek(a.sampai) : t, d = a.dari ? cek(a.dari) : plus(s, -6); if (d > s || plus(d, 400) < s) throw new Salah("Rentang tanggal paling lama 400 hari.");
+      const B = Object.fromEntries(Object.entries(raw.batal).map(([i, b]) => { const [k, j] = i.split("."); return [i, { ...b, z: raw[k]?.[j] }]; })), S = sebab(D, p, d, s, [], B), M = D.masalah.filter((m) => m.proyek === p).map((m) => [m, eskalasi(m, D.set, Date.now())]).filter(([, e]) => !e.tutup);
+      return `Masalah terbuka:\n${baris(M.map(([m, e]) => `${m.jenis}, ${TINGKAT[m.tingkat].toLowerCase()}: "${m.uraian}". Dilaporkan ${m.petugas}, ${wk(m.at)}${m.tingkat === "catatan" ? "" : `. Sekarang di ${JENJANG[e.lv]}${e.pegang ? `, ditangani ${e.pegang}` : ", belum ada yang menangani"}${e.lewat ? ", LEWAT BATAS WAKTU" : ""}`}`), "Tidak ada.")}\nJam kerja hilang ${d} sampai ${s}:\n${baris(S.hilang.map((h) => `${h.nama}: ${nf(h.jam)} jam, ${h.kali} kali`), "Tidak ada.")}\nKejadian dan alasannya:\n${baris(S.daftar.slice(0, 40).map((x) => `${wk(x.at)}, ${x.j}: ${x.apa}. Alasan: "${x.alasan}". Oleh ${x.siapa}`), "Tidak ada.")}`;
+    },
   }[nama];
   if (!isi) throw new Salah("Alat tidak dikenal.");
   return P.map((p) => `Proyek ${p}\n${isi(p)}`).join("\n\n");

@@ -3,6 +3,8 @@ import { hari, plus } from "./mesin.js";
 import { masa, tambahBulan } from "./langganan.js";
 // Harga sebulan untuk n unit: paket termurah yang cukup, kelebihannya dihitung per unit.
 export const harga = (h, n) => Math.min(...h.paket.map((p) => p.harga + Math.max(0, n - p.maks) * h.tambah));
+// Logo kecil disimpan bersama data perusahaannya, jadi tetap tampil saat tanpa sinyal.
+export function cekLogo(d, Tolak) { if (!/^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(d || "") || d.length > 200000) throw new Tolak("Logo tidak bisa dipakai. Pilih gambar lain."); return d; }
 export function kelola({ sql, sha, acak, sandi, sama, cekNama, Tolak, tulis, tarif }) {
   const t = () => hari(Date.now()), teks = (v, n = 200) => String(v ?? "").trim().slice(0, n);
   const uang = (v) => { const n = Math.round(Number(v)); if (v === "" || v == null || !Number.isFinite(n) || n < 0 || n > 1e10) throw new Tolak("Periksa jumlah uangnya."); return n; };
@@ -12,6 +14,7 @@ export function kelola({ sql, sha, acak, sandi, sama, cekNama, Tolak, tulis, tar
   async function buka(k) { const c = acak(32); await sql`insert into sesi_pengelola values(${await sha(c)},${k.id},now()+interval '12 hours')`; await sql`delete from sesi_pengelola where berakhir<now()`; return { token: c, saya: { nama: k.nama } }; }
   async function siapa(c) { const [k] = await sql`select k.* from sesi_pengelola s join pengelola k on k.id=s.pengelola where s.token=${await sha(String(c || ""))} and s.berakhir>now()`; if (!k) throw new Tolak("Sesi berakhir. Masuk lagi.", 401); return k; }
   async function usaha(q, id) { if (!/^[0-9a-f-]{36}$/.test(id || "")) throw new Tolak("Perusahaan tidak ditemukan."); const [u] = await q`select * from usaha where id=${id} for update`; if (!u) throw new Tolak("Perusahaan tidak ditemukan."); return u; }
+  const pasangLogo = (q, id, d, k) => tulis(q, id, "logo", "logo", { d: cekLogo(d, Tolak), at: Date.now(), petugas: "Pengelola", uid: "" });
   const tautan = async (q, id) => { const c = acak(16); await q`update usaha set kode_awal=${await sha(c)},kode_sampai=now()+interval '7 days' where id=${id}`; return c; };
   const AKSI = {
     async k_awal(b) {
@@ -30,7 +33,7 @@ export function kelola({ sql, sha, acak, sandi, sama, cekNama, Tolak, tulis, tar
     async k_keluar(b) { await sql`delete from sesi_pengelola where token=${await sha(String(b.token))}`; return { ok: true }; },
     async k_sandi(b, k) { if (!sama(await sandi(String(b.lama || ""), k.garam), k.sandi)) throw new Tolak("Kata sandi lama salah."); const g = acak(16); await sql`update pengelola set garam=${g},sandi=${await sandi(cekSandi(b.baru), g)} where id=${k.id}`; await sql`delete from sesi_pengelola where pengelola=${k.id} and token<>${await sha(String(b.token))}`; return { ok: true }; },
     async k_semua(b, k) {
-      const U = await sql`select u.id,u.kode,u.nama,u.kontak,u.wa,u.email,u.catatan,u.paket,u.berakhir,u.dihentikan,u.unduh_sampai,u.maks_unit,u.dibuat,(select count(*)::int from data d where d.usaha=u.id and d.kol='alat' and d.isi->>'aktif' is distinct from 'false') unit,(u.kode_awal is not null and (u.kode_sampai is null or u.kode_sampai>now())) tautan,(select count(*)::int from pengguna p where p.usaha=u.id and p.aktif) akun,(select count(*)::int from data d where d.usaha=u.id and d.kol<>'log') jumlah,(select max((d.isi->>'at')::numeric)::float8 from data d where d.usaha=u.id) terakhir from usaha u order by u.dibuat`;
+      const U = await sql`select u.id,u.kode,u.nama,u.kontak,u.wa,u.email,u.catatan,u.paket,u.berakhir,u.dihentikan,u.unduh_sampai,u.maks_unit,u.dibuat,(select count(*)::int from data d where d.usaha=u.id and d.kol='alat' and d.isi->>'aktif' is distinct from 'false') unit,(u.kode_awal is not null and (u.kode_sampai is null or u.kode_sampai>now())) tautan,(select count(*)::int from pengguna p where p.usaha=u.id and p.aktif) akun,(select count(*)::int from data d where d.usaha=u.id and d.kol not in('log','logo')) jumlah,(select d.isi->>'d' from data d where d.usaha=u.id and d.kol='logo' and d.id='logo') logo,(select max((d.isi->>'at')::numeric)::float8 from data d where d.usaha=u.id) terakhir from usaha u order by u.dibuat`;
       const B = await sql`select id,usaha,tgl,paket,jumlah,lama,dari,sampai,catatan,oleh,batal from bayar order by urut desc limit 2000`, L = await sql`select usaha,oleh,teks,at from kelola_log order by at desc limit 500`;
       return { saya: { nama: k.nama }, hari: t(), tarif: await tarif(), usaha: U.map((u) => ({ ...u, masa: masa(u, t()) })), bayar: B.map((x) => ({ ...x, jumlah: Number(x.jumlah) })), log: L };
     },
@@ -42,10 +45,10 @@ export function kelola({ sql, sha, acak, sandi, sama, cekNama, Tolak, tulis, tar
         if ((await q`select 1 from usaha where lower(nama)=lower(${nama})`).length) throw new Tolak("Nama perusahaan itu sudah terdaftar.");
         const d = nama.toUpperCase().replace(/^(PT|CV|UD|TB)\b\.?/, "").replace(/[^A-Z0-9]/g, "").slice(0, 8) || "USAHA"; let kode; do kode = d + String(10 + crypto.getRandomValues(new Uint32Array(1))[0] % 90); while ((await q`select 1 from usaha where kode=${kode}`).length);
         const [u] = await q`insert into usaha(kode,nama,kontak,wa,email,paket,berakhir) values(${kode},${nama},${teks(b.kontak, 80)},${teks(b.wa, 30)},${teks(b.email, 100)},${b.paket},${b.paket === "trial" ? plus(t(), 7) : null}) returning id`;
-        await catat(q, u.id, k, b.paket === "trial" ? `Didaftarkan, coba gratis 7 hari sampai ${plus(t(), 7)}` : "Didaftarkan tanpa batas waktu"); return { id: u.id, kode, tautan: await tautan(q, u.id) };
+        await catat(q, u.id, k, b.paket === "trial" ? `Didaftarkan, coba gratis 7 hari sampai ${plus(t(), 7)}` : "Didaftarkan tanpa batas waktu"); if (b.logo) await pasangLogo(q, u.id, b.logo, k); return { id: u.id, kode, tautan: await tautan(q, u.id) };
       });
     },
-    async k_ubah(b, k) { return sql.begin(async (q) => { const u = await usaha(q, b.id), nama = teks(b.nama, 80); if (nama.length < 3) throw new Tolak("Isi nama perusahaannya."); if ((await q`select 1 from usaha where lower(nama)=lower(${nama}) and id<>${u.id}`).length) throw new Tolak("Nama perusahaan itu sudah terdaftar."); await q`update usaha set nama=${nama},kontak=${teks(b.kontak, 80)},wa=${teks(b.wa, 30)},email=${teks(b.email, 100)},catatan=${teks(b.catatan, 500)} where id=${u.id}`; await catat(q, u.id, k, "Data perusahaan diubah"); return { ok: true }; }); },
+    async k_ubah(b, k) { return sql.begin(async (q) => { const u = await usaha(q, b.id), nama = teks(b.nama, 80); if (nama.length < 3) throw new Tolak("Isi nama perusahaannya."); if ((await q`select 1 from usaha where lower(nama)=lower(${nama}) and id<>${u.id}`).length) throw new Tolak("Nama perusahaan itu sudah terdaftar."); await q`update usaha set nama=${nama},kontak=${teks(b.kontak, 80)},wa=${teks(b.wa, 30)},email=${teks(b.email, 100)},catatan=${teks(b.catatan, 500)} where id=${u.id}`; if (b.logo) await pasangLogo(q, u.id, b.logo, k); await catat(q, u.id, k, b.logo ? "Data dan logo perusahaan diubah" : "Data perusahaan diubah"); return { ok: true }; }); },
     async k_bayar(b, k) {
       const jumlah = uang(b.jumlah), unit = bulat(b.unit), lama = Number(b.lama), th = b.paket === "tahunan"; if (!["bulanan", "tahunan"].includes(b.paket) || !Number.isInteger(lama) || lama < 1 || lama > (th ? 5 : 24)) throw new Tolak("Periksa paket dan lamanya.");
       if (!/^\d{4}-\d\d-\d\d$/.test(b.tgl || "") || b.tgl > t()) throw new Tolak("Periksa tanggal bayarnya.");
