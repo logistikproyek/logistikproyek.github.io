@@ -287,13 +287,13 @@ async function simpan(p, it) {
         if (m.tingkat === "catatan") { if (!x.sampai) throw new Tolak("Isi jam selesainya."); if (m.uid !== p.id && th < 1) throw new Tolak("Hanya pelapor atau pengawas yang bisa menyelesaikan.", 403); }
         else { if (th < e.lv) throw new Tolak(`Hanya ${JENJANG[e.lv].toLowerCase()}${e.lv < 3 ? " atau atasannya" : ""} yang bisa menutup.`, 403); if (m.uid === p.id && p.peran !== "pemilik") throw new Tolak("Laporan sendiri harus ditutup orang lain."); if (x.penyebab.length < 5 || !x.pj) throw new Tolak("Isi penyebab dan penanggung jawabnya."); }
       }
-      d = { ...x, tgl: t, proyek: m.proyek, ...(x.aksi === "naik" ? { lv: e.lv + 1 } : {}) };
+      d = { ...x, th, tgl: t, proyek: m.proyek, ...(x.aksi === "naik" ? { lv: e.lv + 1 } : {}) };
       kabar = x.aksi === "naik" ? { ke: "tahap", lv: e.lv + 1, judul: `Masalah dinaikkan: ${m.jenis}`, isi: x.isi.slice(0, 140) } : { ke: m.uid, judul: { tangani: "Masalah sedang ditangani", catat: "Kabar masalah", tutup: "Masalah selesai" }[x.aksi], isi: x.isi.slice(0, 140) };
     } else if (kol === "eos") {
       const pr = proyek(); if (x.tgl > t) throw new Tolak("Tanggalnya belum lewat."); const L = D.eos.filter((e) => e.proyek === pr && e.tgl === x.tgl), R = ringkasHari(D, pr, x.tgl);
       if (!R.alat.length) throw new Tolak("Belum ada alat di tanggal itu."); if (R.belumLapor.length) throw new Tolak(`Belum lapor jam kerja: ${R.belumLapor.join(", ")}.`); delete R.belumLapor;
       if (L.length) { if (tetap(L[0].hasil) === tetap(R)) throw new Tolak("Data tanggal ini sudah terkirim dan tidak ada perubahan."); if (!x.alasan) throw new Tolak("Tanggal ini sudah pernah dikirim. Tulis kenapa dikirim ulang."); }
-      d = { proyek: pr, tgl: x.tgl, alasan: x.alasan, versi: L.length + 1, hasil: R }; kabar = { ke: "setuju", judul: "Data harian siap diinput ke EOS", isi: `${pr}, ${hr(x.tgl)}${L.length ? `, kiriman ke-${L.length + 1}` : ""}` };
+      d = { proyek: pr, tgl: x.tgl, alasan: x.alasan, versi: L.length + 1, hasil: R }; kabar = { ke: "setuju", office: true, judul: "Data harian siap diinput ke EOS", isi: `${pr}, ${hr(x.tgl)}${L.length ? `, kiriman ke-${L.length + 1}` : ""}` };
     } else if (kol === "eosok") {
       const e = D.eos.find((e) => e.id === it.id); if (!e) throw new Tolak("Kiriman tidak ditemukan."); if (!bolehExcel(p)) throw new Tolak("Akun ini tidak menginput EOS.", 403);
       d = { ...x, proyek: e.proyek }; kabar = { ke: e.uid, judul: "Sudah masuk EOS", isi: `${e.proyek}, ${hr(e.tgl)}` };
@@ -312,7 +312,7 @@ async function vapid() {
   return k.vapid;
 }
 async function kirimKabar(us, k, kecuali) {
-  const L = k.ke === "tahap" ? await sql`select l.* from langganan l join pengguna p on p.id=l.pengguna where p.usaha=${us} and p.aktif and p.peran = any(${k.lv >= 3 ? ["pemilik"] : k.lv === 2 ? ["penyetuju"] : ["pengawas", "lapangan"]}) and p.id<>${kecuali}` : k.ke === "logistik" ? await sql`select l.* from langganan l join pengguna p on p.id=l.pengguna where p.usaha=${us} and p.aktif and p.peran in('logistik','lapangan') and p.id<>${kecuali}` : k.ke === "setuju" ? await sql`select l.* from langganan l join pengguna p on p.id=l.pengguna where p.usaha=${us} and p.aktif and p.peran in('pemilik','penyetuju') and p.id<>${kecuali}` : await sql`select l.* from langganan l join pengguna p on p.id=l.pengguna where p.usaha=${us} and p.aktif and p.id=${k.ke} and p.id<>${kecuali}`;
+  const L = k.ke === "tahap" ? await sql`select l.* from langganan l join pengguna p on p.id=l.pengguna where p.usaha=${us} and p.aktif and p.peran = any(${k.lv >= 3 ? ["pemilik", "pantau"] : k.lv === 2 ? ["penyetuju"] : ["pengawas", "lapangan"]}) and p.id<>${kecuali}` : k.ke === "logistik" ? await sql`select l.* from langganan l join pengguna p on p.id=l.pengguna where p.usaha=${us} and p.aktif and p.peran in('logistik','lapangan') and p.id<>${kecuali}` : k.ke === "setuju" ? await sql`select l.* from langganan l join pengguna p on p.id=l.pengguna where p.usaha=${us} and p.aktif and p.peran = any(${k.office ? ["pemilik", "penyetuju", "pantau"] : ["pemilik", "penyetuju"]}) and p.id<>${kecuali}` : await sql`select l.* from langganan l join pengguna p on p.id=l.pengguna where p.usaha=${us} and p.aktif and p.id=${k.ke} and p.id<>${kecuali}`;
   if (!L.length) return;
   const v = await vapid(); webpush.setVapidDetails("https://logistikproyek.github.io/", v.publicKey, v.privateKey);
   await Promise.all(L.map((l) => webpush.sendNotification({ endpoint: l.endpoint, keys: l.kunci }, JSON.stringify({ judul: k.judul, isi: k.isi }), { TTL: 86400, urgency: "high", timeout: 8000 }).catch(async (e) => { if ([404, 410].includes(e.statusCode)) await sql`delete from langganan where endpoint=${l.endpoint}`; else console.error("kabar", e.statusCode); })));
