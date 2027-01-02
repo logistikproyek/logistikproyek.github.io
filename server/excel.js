@@ -57,3 +57,16 @@ export async function bukuEos(e, oleh) {
   lembar("Keterangan", [["Isi", (x) => x[0], 24], ["Nilai", (x) => x[1], 40]], [["Kiriman ke", e.versi], ["Dikirim oleh", e.petugas], ["Alasan kirim ulang", e.alasan || ""], ["Diunduh oleh", oleh]]);
   return new Uint8Array(await W.xlsx.writeBuffer());
 }
+// Laporan mingguan dan bulanan. Isinya sama dengan yang tampil di layar dan PDF.
+export async function bukuLaporan(L, pr, oleh) {
+  const { default: ExcelJS } = await import("npm:exceljs@4.4.0"), W = new ExcelJS.Workbook(); W.creator = "Logistik digital"; W.created = new Date();
+  for (const { nama, kolom, baris, total } of L.bagian) {
+    const s = W.addWorksheet(nama, { views: [{ state: "frozen", ySplit: 4 }], pageSetup: { orientation: "landscape", fitToPage: true, fitToWidth: 1, fitToHeight: 0, paperSize: 9 } }), akhir = 4 + baris.length;
+    s.getCell("A1").value = `${L.judul}, ${pr}`; s.getCell("A1").font = { bold: true, size: 15 }; s.getCell("A2").value = `${nama}. Periode ${L.dari} sampai ${L.sampai}. Diunduh ${oleh}.`; s.getCell("A2").font = { color: { argb: "FF666666" } };
+    kolom.forEach(([h, j], i) => { const c = s.getRow(4).getCell(i + 1), k = s.getColumn(i + 1); c.value = h; c.font = { bold: true }; c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFC60A" } }; c.alignment = { vertical: "middle", wrapText: true }; k.width = j === "t" ? Math.min(46, Math.max(14, h.length + 2, ...baris.map((b) => String(b[i] ?? "").length + 2))) : j === "r" ? 16 : 13; k.numFmt = { n: "#,##0.##", r: "#,##0", p: "0%", d: "dd/mm/yyyy" }[j] || "@"; });
+    baris.forEach((b, n) => kolom.forEach(([, j], i) => { const c = s.getRow(5 + n).getCell(i + 1), v = b[i]; c.value = v === "" || v === undefined ? null : j === "d" ? tgl(v) : v; c.alignment = { vertical: "top", wrapText: j === "t" }; }));
+    if (!baris.length) s.getCell("A5").value = "Tidak ada catatan pada periode ini.";
+    else { s.autoFilter = { from: { row: 4, column: 1 }, to: { row: akhir, column: kolom.length } }; if (total.length) { const b = s.getRow(akhir + 2); b.getCell(1).value = "Total"; b.font = { bold: true }; for (const i of total) { const h = s.getColumn(i + 1).letter; b.getCell(i + 1).value = { formula: `SUBTOTAL(109,${h}5:${h}${akhir})`, result: Math.round(baris.reduce((x, y) => x + (+y[i] || 0), 0) * 10) / 10 }; } } }
+  }
+  return new Uint8Array(await W.xlsx.writeBuffer());
+}

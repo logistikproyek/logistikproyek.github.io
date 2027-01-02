@@ -1,5 +1,5 @@
 // Akun super: mengatur perusahaan dan masa langganannya. Tidak pernah membaca isi catatan proyek.
-import { hari, plus } from "./mesin.js";
+import { hari, plus, PERAN } from "./mesin.js";
 import { masa, tambahBulan } from "./langganan.js";
 // Harga sebulan untuk n unit: paket termurah yang cukup, kelebihannya dihitung per unit.
 export const harga = (h, n) => Math.min(...h.paket.map((p) => p.harga + Math.max(0, n - p.maks) * h.tambah));
@@ -16,6 +16,7 @@ export function kelola({ sql, sha, acak, sandi, sama, cekNama, Tolak, tulis, tar
   async function usaha(q, id) { if (!/^[0-9a-f-]{36}$/.test(id || "")) throw new Tolak("Perusahaan tidak ditemukan."); const [u] = await q`select * from usaha where id=${id} for update`; if (!u) throw new Tolak("Perusahaan tidak ditemukan."); return u; }
   const pasangLogo = (q, id, d, k) => tulis(q, id, "logo", "logo", { d: cekLogo(d, Tolak), at: Date.now(), petugas: "Pengelola", uid: "" });
   const tautan = async (q, id) => { const c = acak(16); await q`update usaha set kode_awal=${await sha(c)},kode_sampai=now()+interval '7 days' where id=${id}`; return c; };
+  const tautanOrang = async (q, id) => { const c = acak(16); await q`update pengguna set kode_awal=${await sha(c)},kode_sampai=now()+interval '7 days' where id=${id}`; return c; };
   const AKSI = {
     async k_awal(b) {
       const n = cekNama(b.nama), g = acak(16), h = await sandi(cekSandi(b.sandi), g), kode = await sha(String(b.kode || ""));
@@ -84,6 +85,21 @@ export function kelola({ sql, sha, acak, sandi, sama, cekNama, Tolak, tulis, tar
       });
     },
     async k_tautan(b, k) { return sql.begin(async (q) => { const u = await usaha(q, b.id), c = await tautan(q, u.id); await catat(q, u.id, k, "Tautan pemilik baru dibuat"); await tulis(q, u.id, "log", acak(8), { uid: "", petugas: "Pengelola", at: Date.now(), proyek: "", teks: "Tautan akun pemilik baru dibuat oleh pengelola" }); return { tautan: c, kode: u.kode }; }); },
+    async k_orang(b) { return { orang: (await sql`select id,nama,jabatan,peran,aktif,excel,(kode_awal is not null and kode_sampai>now()) tautan,pin='' belum from pengguna where usaha=${String(b.usaha)} order by aktif desc,dibuat`).map((x) => ({ ...x })) }; },
+    // Akun baru belum punya PIN. Orangnya membuat sendiri lewat tautan sekali pakai, jadi pengelola tidak pernah tahu PIN siapa pun.
+    async k_orang_simpan(b, k) {
+      const n = cekNama(b.nama), j = teks(b.jabatan, 60); if (!Object.hasOwn(PERAN, b.peran)) throw new Tolak("Pilih tugasnya.");
+      try {
+        return await sql.begin(async (q) => {
+          const u = await usaha(q, b.usaha); let id = b.id, lama = null;
+          if (id) { [lama] = await q`select nama,peran,aktif from pengguna where id=${id} and usaha=${u.id}`; if (!lama) throw new Tolak("Akun tidak ditemukan."); await q`update pengguna set nama=${n},jabatan=${j},peran=${b.peran},excel=${b.excel === true},aktif=${b.aktif !== false} where id=${id}`; if (b.aktif === false) await q`delete from sesi where pengguna=${id}`; }
+          else [{ id }] = await q`insert into pengguna(usaha,nama,jabatan,peran,excel,garam,pin) values(${u.id},${n},${j},${b.peran},${b.excel === true},${acak(16)},'') returning id`;
+          const t = `Akun ${n}: ${PERAN[b.peran].split(",")[0]}${j ? ", " + j : ""}${b.aktif === false ? ", dimatikan" : ""}${lama && lama.peran !== b.peran ? `, sebelumnya ${PERAN[lama.peran]?.split(",")[0] || lama.peran}` : ""}${b.excel === true ? ", boleh unduh Excel" : ""}`;
+          await catat(q, u.id, k, t); await tulis(q, u.id, "log", acak(8), { uid: "", petugas: "Pengelola", at: Date.now(), proyek: "", teks: t }); return { id, ...(lama ? {} : { tautan: await tautanOrang(q, id) }) };
+        });
+      } catch (e) { if (e.code === "23505") throw new Tolak("Nama itu sudah dipakai di perusahaan ini."); throw e; }
+    },
+    async k_orang_tautan(b, k) { return sql.begin(async (q) => { const u = await usaha(q, b.usaha), [o] = await q`select id,nama from pengguna where id=${String(b.id)} and usaha=${u.id} and aktif`; if (!o) throw new Tolak("Akun tidak ditemukan atau dimatikan."); const c = await tautanOrang(q, o.id); await catat(q, u.id, k, `Tautan PIN baru untuk ${o.nama}`); await tulis(q, u.id, "log", acak(8), { uid: "", petugas: "Pengelola", at: Date.now(), proyek: "", teks: `Tautan PIN baru untuk ${o.nama} dibuat oleh pengelola` }); return { tautan: c }; }); },
     // Pengelola hanya membuka pintunya. Yang mengunduh tetap pemilik datanya.
     async k_unduh(b, k) {
       return sql.begin(async (q) => {
