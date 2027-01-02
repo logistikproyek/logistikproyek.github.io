@@ -188,6 +188,7 @@ async function simpan(p, it) {
       if (k === "lap" && D.lap.some((l) => l.alat === raw[k][i].alat && l.tgl > raw[k][i].tgl)) throw new Tolak("Batalkan dulu laporan yang lebih baru.");
       d = { ...x, oleh: p.nama };
     } else if (kol === "alat") {
+      if (ada && p.peran !== "pemilik") throw new Tolak("Hanya pemilik yang bisa mengubah data alat.", 403);
       proyek(); if (D.alat.some((a) => a.id !== it.id && a.seri && a.seri.toLowerCase() === x.seri.toLowerCase())) throw new Tolak("Nomor seri atau plat ini sudah terdaftar di alat lain.");
       if (!foto && !raw.alat[it.id]?.foto) throw new Tolak("Foto alat wajib dilampirkan.");
       if (!x.lph || !x.std) throw new Tolak("Acuan dan standar harus lebih dari 0.");

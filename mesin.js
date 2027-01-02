@@ -85,7 +85,7 @@ function susunBerkas(D,pr,A,t,jmlHari){const L=terakhir(D,pr),dr=L?L.tgl:'0',s=s
     klar:D.klar.filter(c=>c.proyek===pr&&c.putus?.status==='setuju'&&c.at>(L?.at||0)).slice(-40).map(c=>({judul:c.judul,penjelasan:c.penjelasan,petugas:c.petugas,oleh:c.putus.oleh}))}}
 const meter=(D,a)=>Math.max(+a.hmAwal||0,...D.lap.filter(x=>x.alat===a.id).map(x=>+x.hm),...D.isi.filter(x=>x.alat===a.id).map(x=>+x.hm));
 // Siapa boleh mencatat apa. Pengisi solar dan pelapor jam kerja sengaja dipisah.
-const HAK={logistik:['isi','masuk','opname','minta','klar','ajuan','operator'],pengawas:['lap','minta','klar','opname','ajuan'],lapangan:['isi','lap','masuk','opname','minta','klar','ajuan','operator'],penyetuju:['putusan','minta'],pemilik:['isi','lap','masuk','opname','minta','klar','ajuan','putusan','batal','alat','setelan','operator']};
+const HAK={logistik:['isi','masuk','opname','minta','klar','ajuan','operator'],pengawas:['lap','minta','klar','opname','ajuan'],lapangan:['isi','lap','masuk','opname','minta','klar','ajuan','operator'],penyetuju:['putusan','minta','alat'],pemilik:['isi','lap','masuk','opname','minta','klar','ajuan','putusan','batal','alat','setelan','operator']};
 // Jam kerja dari catatan nyala dan mati, misalnya [['07:00','12:00'],['13:00','17:00']]. Lewat tengah malam dihitung ke hari mulai kerja.
 function jamSesi(S){const mn=t=>{const m=/^([01]\d|2[0-3]):([0-5]\d)$/.exec(t||'');return m?m[1]*60+ +m[2]:NaN};let j=0,akhir=-1,geser=0;
   for(const[a,b]of S){let x=mn(a)+geser,y=mn(b)+geser;if(isNaN(x)||isNaN(y))return{jam:0,salah:'Lengkapi jam nyala dan jam mati.'};if(x<akhir){x+=1440;y+=1440;geser=1440}if(y<=x){y+=1440;geser=1440}if(x<akhir)return{jam:0,salah:'Jam nyala bertabrakan dengan baris sebelumnya.'};j+=y-x;akhir=y}
